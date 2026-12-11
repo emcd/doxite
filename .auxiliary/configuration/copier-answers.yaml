@@ -1,0 +1,26 @@
+# Changes here will be overwritten by Copier; NEVER EDIT MANUALLY
+_commit: 0.11.0
+_src_path: gh:emcd/rust-project-common
+authors: ''
+cpu_architectures:
+- x86_64
+- arm64
+crate_name: doxite
+crate_shape:
+- library
+- executable
+description: Static releases page generator for documentation and coverage reports.
+    Unaffiliated with any commercial product of the same name.
+enable_benchmarking: false
+enable_custom_ci: true
+enable_fuzzing: false
+enable_property_tests: true
+enable_publication: true
+gh_owner: emcd
+license: Apache-2.0
+operating_systems:
+- linux
+- macos
+project_name: doxite
+rust_version: '1.98'
+workspace_mode: none

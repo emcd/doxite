@@ -1,0 +1,16 @@
+[package]
+name = "doxite"
+version = "0.1.0"
+description = "Static releases page generator for documentation and coverage reports. Unaffiliated with any commercial product of the same name."
+authors = []
+license = "Apache-2.0"
+edition = "2024"
+rust-version = "1.98"
+[lib]
+name = "doxite"
+path = "src/lib.rs"
+[[bin]]
+name = "doxite"
+path = "src/bin/doxite.rs"
+[dev-dependencies]
+proptest = "1"
