@@ -6,10 +6,10 @@
 
 ## 2. Versions, Globs, Tracks, and Artifact Species
 
-- [ ] 2.1 Implement `src/version.rs` for explicit `version-scheme` (`pep440` default or `semver`), strict scheme-scoped incoming label validation, exact PEP 440 (including compound pre/post/dev/local) and SemVer 2.0.0 (including prerelease and build-metadata tie) ordering, mixed retained-history handling, deterministic display tie-breaking, and `AmbiguousVersionTie` refusal on tied alias candidates
-- [ ] 2.2 Implement `src/glob.rs` for exact Python `fnmatchcase` semantics (`*`, `?`, `[seq]`, `[!seq]`, case-sensitive, literal `/`)
-- [ ] 2.3 Implement `src/tracks.rs` for kebab-case TOML track loading, `DEFAULT_TRACKS`, alias canonicalization and validation, exact-tag namespace collision probing, known-tag ambiguity checks, and `select_latest`
-- [ ] 2.4 Implement `src/species.rs` for declared `[species.<id>]` configuration, built-in Python (`sphinx-html`, `coverage-pytest`) and Rust (`rustdoc`, `coverage-llvm-cov`) defaults, XXE-safe Cobertura XML extraction, and strict lcov extraction (including report-only lcov handling)
+- [x] 2.1 Implement `src/version.rs` for explicit `version-scheme` (`pep440` default or `semver`), strict scheme-scoped incoming label validation, exact PEP 440 (including compound pre/post/dev/local) and SemVer 2.0.0 (including prerelease and build-metadata tie) ordering, mixed retained-history handling, deterministic display tie-breaking, and `AmbiguousVersionTie` refusal on tied alias candidates
+- [x] 2.2 Implement `src/glob.rs` for exact Python `fnmatchcase` semantics (`*`, `?`, `[seq]`, `[!seq]`, case-sensitive, literal `/`)
+- [x] 2.3 Implement `src/tracks.rs` for kebab-case TOML track loading, `DEFAULT_TRACKS`, alias canonicalization and validation, exact-tag namespace collision probing, known-tag ambiguity checks, and `select_latest`
+- [x] 2.4 Implement `src/species.rs` for declared `[species.<id>]` configuration, built-in Python (`sphinx-html`, `coverage-pytest`) and Rust (`rustdoc`, `coverage-llvm-cov`) defaults, XXE-safe Cobertura XML extraction, and strict lcov extraction (including report-only lcov handling)
 
 ## 3. Templates, Archives, Inventory, and Git Layer
 
