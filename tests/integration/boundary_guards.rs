@@ -451,10 +451,13 @@ fn late_origin_url_mutation_at_commit_tree_never_publishes_to_replacement() {
         format!(
             "#!/bin/sh\n\
              if [ \"$1\" = \"commit-tree\" ]; then\n\
-               \"{real_git_path}\" remote set-url origin \"{}\" || exit 1\n\
+               env -u GIT_DIR -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM \
+                   -u GIT_CONFIG_NOSYSTEM \"{real_git_path}\" -C \"{}\" \
+                   remote set-url origin \"{}\" || exit 1\n\
                echo mutated > \"{}\"\n\
              fi\n\
              exec \"{real_git_path}\" \"$@\"\n",
+            work.display(),
             bare2.display(),
             marker.display(),
         ),
@@ -586,13 +589,39 @@ fn production_refuses_static_second_hop_url_rewrite_and_allows_fixed_point() {
     req.production = true;
     req.use_extant = true;
 
-    // Case A: static two-hop insteadOf -> pushInsteadOf refuses fail-closed.
+    // Case A1: static two-hop insteadOf -> pushInsteadOf refuses fail-closed,
+    // including via CLI when GIT_CONFIG points to an empty regular file.
     let err_push = update(&req)
         .expect_err("static second-hop pushInsteadOf rewrite must refuse");
     assert!(matches!(
         err_push,
         DoxiteError::PublicationSourceInvalidity { .. }
     ));
+    let empty_git_cfg = temp.path().join("empty.gitconfig");
+    fs::write(&empty_git_cfg, "").expect("write empty gitconfig");
+    let cli_out = std::process::Command::new(env!("CARGO_BIN_EXE_doxite"))
+        .args([
+            "update",
+            "v1.0.0",
+            "--production",
+            "--project-anchor",
+            work.to_str().expect("utf8"),
+        ])
+        .current_dir(&work)
+        .env("GIT_CONFIG", &empty_git_cfg)
+        .env("XDG_CONFIG_HOME", temp.path().join("xdg-cfg-a"))
+        .env("XDG_DATA_HOME", temp.path().join("xdg-data-a"))
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_PREFIX")
+        .env_remove("GIT_COMMON_DIR")
+        .output()
+        .expect("run doxite with GIT_CONFIG");
+    assert!(
+        !cli_out.status.success(),
+        "GIT_CONFIG pointing to empty file must not blind rewrite guard"
+    );
     assert!(
         !run_git(
             &bare1,
@@ -692,13 +721,15 @@ fn production_refuses_static_second_hop_url_rewrite_and_allows_fixed_point() {
 }
 
 #[test]
-fn late_pushinsteadof_injection_at_commit_tree_refuses_before_push() {
+fn late_pushinsteadof_injection_at_push_never_redirects_to_replacement() {
     use std::process::Command;
 
     let temp = TempDir::new().expect("tempdir");
     let (work, bare1) = init_repo_with_origin(&temp);
     let bare2 = temp.path().join("hijack.git");
+    let fake_home = temp.path().join("fake-home");
     fs::create_dir_all(&bare2).expect("mkdir bare2");
+    fs::create_dir_all(&fake_home).expect("mkdir home");
     git_ok(&bare2, &["init", "--bare"]);
 
     fs::create_dir_all(work.join(".auxiliary/artifacts/sphinx-html"))
@@ -720,21 +751,31 @@ fn late_pushinsteadof_injection_at_commit_tree_refuses_before_push() {
     let real_git_path =
         String::from_utf8_lossy(&real_git.stdout).trim().to_string();
 
-    let wrapper_dir = temp.path().join("wrapper-rewrite-bin");
+    let wrapper_dir = temp.path().join("wrapper-push-rewrite-bin");
     fs::create_dir_all(&wrapper_dir).expect("mkdir wrapper");
-    let marker = temp.path().join("rewrite-injected.marker");
+    let marker = temp.path().join("push-rewrite-injected.marker");
     let wrapper = wrapper_dir.join("git");
+    // Mutate BOTH work/.git/config and HOME/.gitconfig right before real git
+    // push reads config, without altering push arguments.
     fs::write(
         &wrapper,
         format!(
             "#!/bin/sh\n\
-             if [ \"$1\" = \"commit-tree\" ]; then\n\
-               \"{real_git_path}\" config \"url.{}.pushInsteadOf\" \"{}\" || exit 1\n\
+             if [ \"$1\" = \"push\" ]; then\n\
+               env -u GIT_DIR -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM \
+                   -u GIT_CONFIG_NOSYSTEM \"{real_git_path}\" -C \"{}\" \
+                   config \"url.{}.pushInsteadOf\" \"{}\" || exit 1\n\
+               printf '[url \"%s\"]\\n\\tpushInsteadOf = %s\\n' \"{}\" \"{}\" \
+                   > \"{}/.gitconfig\" || exit 1\n\
                echo injected > \"{}\"\n\
              fi\n\
              exec \"{real_git_path}\" \"$@\"\n",
+            work.display(),
             bare2.display(),
             bare1.display(),
+            bare2.display(),
+            bare1.display(),
+            fake_home.display(),
             marker.display(),
         ),
     )
@@ -759,6 +800,7 @@ fn late_pushinsteadof_injection_at_commit_tree_refuses_before_push() {
         ])
         .current_dir(&work)
         .env("PATH", &wrapped_path)
+        .env("HOME", &fake_home)
         .env("XDG_CONFIG_HOME", temp.path().join("xdg-cfg"))
         .env("XDG_DATA_HOME", temp.path().join("xdg-data"))
         .env_remove("GIT_DIR")
@@ -769,20 +811,25 @@ fn late_pushinsteadof_injection_at_commit_tree_refuses_before_push() {
         .output()
         .expect("run doxite");
     assert!(
-        !cli_out.status.success(),
-        "late pushInsteadOf injection must refuse before push"
+        cli_out.status.success(),
+        "frozen transport context must publish cleanly to bound bare1: {}",
+        String::from_utf8_lossy(&cli_out.stderr)
     );
-    assert!(marker.is_file(), "wrapper must have fired on commit-tree");
     assert!(
-        !run_git(
-            &bare1,
-            &["rev-parse", "--verify", "refs/heads/publication"],
-            &[],
-            None,
-        )
-        .expect("git")
-        .success,
-        "bare1 must not advance after late pushInsteadOf injection"
+        marker.is_file(),
+        "wrapper must have fired right before push"
+    );
+    assert_eq!(
+        git_ok(
+            &work,
+            &[
+                "config",
+                "--get",
+                &format!("url.{}.pushInsteadOf", bare2.display()),
+            ],
+        ),
+        bare1.to_str().expect("utf8"),
+        "project .git/config must contain the injected pushInsteadOf rule"
     );
     assert!(
         !run_git(
@@ -793,7 +840,17 @@ fn late_pushinsteadof_injection_at_commit_tree_refuses_before_push() {
         )
         .expect("git")
         .success,
-        "hijack repo bare2 must NEVER advance"
+        "hijack repo bare2 must NEVER advance on push-time config injection"
     );
-    assert!(!work.join(".auxiliary/publications/website.tar.xz").exists());
+    assert!(
+        run_git(
+            &bare1,
+            &["rev-parse", "--verify", "refs/heads/publication"],
+            &[],
+            None,
+        )
+        .expect("git")
+        .success,
+        "bound baseline destination bare1 must be the sole published target"
+    );
 }

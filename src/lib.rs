@@ -21,14 +21,17 @@ pub use archive::{
 };
 pub use error::{DoxiteError, DoxiteResult};
 pub use git::{
-    FetchedPublication, GitOutput, LfsPointer, PUBLICATION_ARCHIVE_REPO_PATH,
-    PublicationLfsPolicy, PushPorcelainClassification, RemoteBaseline,
-    classify_porcelain_push_failure, fetch_publication_baseline,
-    generate_nonce, inspect_publication_lfs_policy, parse_lfs_pointer,
+    BOUND_REMOTE_NAME, FetchedPublication, GitOutput, LfsPointer,
+    PUBLICATION_ARCHIVE_REPO_PATH, PublicationLfsPolicy,
+    PushPorcelainClassification, RemoteBaseline, TransportContext,
+    classify_porcelain_push_failure, ensure_bound_url_not_rewritten,
+    fetch_publication_baseline, generate_nonce,
+    inspect_publication_lfs_policy, parse_lfs_pointer,
     prepare_and_push_publication_commit,
-    prepare_and_push_publication_commit_to, query_remote_publication_sha,
-    query_remote_publication_sha_at, remote_has_publication,
-    resolve_push_failure, resolve_push_failure_at, resolve_release_tag,
+    prepare_and_push_publication_commit_in_context,
+    query_remote_publication_sha, query_remote_publication_sha_in_transport,
+    remote_has_publication, resolve_push_failure,
+    resolve_push_failure_in_transport, resolve_release_tag,
     resolve_source_identity, run_git, validate_single_origin_destination,
 };
 pub use glob::fnmatchcase;

@@ -221,16 +221,31 @@ fn interleaved_two_plan_use_extant_refuses_local_overwrite_via_baseline_drift()
 
     let plan_a = plan_update(&req_a).expect("plan A");
     let plan_b = plan_update(&req_b).expect("plan B");
-    let plan_b_ref =
-        plan_b.fetched.as_ref().expect("fetched B").plan_ref.clone();
+    let plan_b_fetched = plan_b.fetched.as_ref().expect("fetched B");
+    let plan_b_ref = plan_b_fetched.plan_ref.clone();
+    let plan_b_tdir = plan_b_fetched
+        .transport_git_dir()
+        .expect("plan B transport git_dir")
+        .to_path_buf();
 
     // Plan A commits local archive L1.
     let out_a = apply_update(plan_a).expect("apply A");
-    // Plan A's lock sweep MUST NOT delete Plan B's per-plan ref!
+    // Plan A's lock sweep MUST NOT delete Plan B's isolated transport ref!
     assert!(
-        run_git(&work, &["show-ref", "--verify", &plan_b_ref], &[], None)
-            .expect("git")
-            .success,
+        run_git(
+            &work,
+            &[
+                "--git-dir",
+                plan_b_tdir.to_str().expect("utf8"),
+                "show-ref",
+                "--verify",
+                &plan_b_ref,
+            ],
+            &[],
+            None,
+        )
+        .expect("git")
+        .success,
         "Plan A must never delete Plan B's per-plan fetch ref"
     );
 

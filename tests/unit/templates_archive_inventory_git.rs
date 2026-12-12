@@ -329,12 +329,29 @@ fn git_per_plan_fetch_and_porcelain_classification_behave_as_specified() {
     let fetch_head = work.join(".git/FETCH_HEAD");
     let _ = fs::remove_file(&fetch_head);
 
-    let plan_ref_name = {
+    let (plan_ref_name, transport_dir) = {
         let fetched =
             fetch_publication_baseline(&work).expect("isolated fetch");
+        let tdir = fetched
+            .transport_git_dir()
+            .expect("isolated transport git_dir")
+            .to_path_buf();
         assert!(
-            git_ok(&work, &["show-ref", "--verify", &fetched.plan_ref])
-                .starts_with(&pushed_sha)
+            run_git(
+                &work,
+                &[
+                    "--git-dir",
+                    tdir.to_str().expect("utf8"),
+                    "show-ref",
+                    "--verify",
+                    &fetched.plan_ref,
+                ],
+                &[],
+                None,
+            )
+            .expect("git")
+            .stdout_trimmed()
+            .starts_with(&pushed_sha)
         );
         assert!(
             !run_git(
@@ -351,13 +368,17 @@ fn git_per_plan_fetch_and_porcelain_classification_behave_as_specified() {
             !fetch_head.exists(),
             "per-plan fetch must not write FETCH_HEAD"
         );
-        fetched.plan_ref.clone()
+        (fetched.plan_ref.clone(), tdir)
     };
+    assert!(
+        !transport_dir.exists(),
+        "drop guard must delete isolated transport store holding {plan_ref_name}"
+    );
     assert!(
         !run_git(&work, &["show-ref", "--verify", &plan_ref_name], &[], None)
             .expect("git")
             .success,
-        "drop guard must delete per-plan ref"
+        "project repo must never retain per-plan ref"
     );
 
     // Porcelain classification: [rejected] vs [remote failure] + later different SHA.

@@ -11,7 +11,8 @@ use crate::{
     archive::sha256_bytes,
     error::{DoxiteError, DoxiteResult},
     git::{
-        PUBLICATION_ARCHIVE_REPO_PATH, ensure_bound_url_not_rewritten, run_git,
+        BOUND_REMOTE_NAME, PUBLICATION_ARCHIVE_REPO_PATH, TransportContext,
+        run_git,
     },
 };
 
@@ -161,17 +162,21 @@ pub fn inspect_publication_lfs_policy(
     })
 }
 
-/// Fetches and smudges an LFS pointer blob into verified archive bytes.
+/// Fetches and smudges an LFS pointer blob into verified archive bytes inside
+/// the frozen [`TransportContext`].
 pub(crate) fn materialize_lfs_blob(
     project: &Path,
-    destination: &str,
+    transport: &TransportContext,
     plan_ref: &str,
     pointer_bytes: &[u8],
     pointer: &LfsPointer,
 ) -> DoxiteResult<Vec<u8>> {
-    ensure_bound_url_not_rewritten(project, destination)?;
-    let fetch =
-        run_git(project, &["lfs", "fetch", destination, plan_ref], &[], None)?;
+    let fetch = transport.run_git(
+        project,
+        &["lfs", "fetch", BOUND_REMOTE_NAME, plan_ref],
+        &[],
+        None,
+    )?;
     if !fetch.success {
         return Err(DoxiteError::LfsMaterializationFailed {
             target: PUBLICATION_ARCHIVE_REPO_PATH.to_string(),
@@ -181,8 +186,12 @@ pub(crate) fn materialize_lfs_blob(
             ),
         });
     }
-    let smudge =
-        run_git(project, &["lfs", "smudge"], &[], Some(pointer_bytes))?;
+    let smudge = transport.run_git(
+        project,
+        &["lfs", "smudge"],
+        &[],
+        Some(pointer_bytes),
+    )?;
     if !smudge.success {
         return Err(DoxiteError::LfsMaterializationFailed {
             target: PUBLICATION_ARCHIVE_REPO_PATH.to_string(),
@@ -214,14 +223,21 @@ pub(crate) fn materialize_lfs_blob(
     Ok(smudge.stdout)
 }
 
-/// Cleans staged archive bytes through `git lfs clean` and verifies pointer.
+/// Cleans staged archive bytes through `git lfs clean` inside `transport`
+/// and verifies the emitted LFS v1 pointer.
 pub(crate) fn run_lfs_clean_and_verify(
     project: &Path,
+    transport: &TransportContext,
     staged_bytes: &[u8],
     expected_oid: &str,
     expected_size: u64,
 ) -> DoxiteResult<Vec<u8>> {
-    let clean = run_git(project, &["lfs", "clean"], &[], Some(staged_bytes))?;
+    let clean = transport.run_git(
+        project,
+        &["lfs", "clean"],
+        &[],
+        Some(staged_bytes),
+    )?;
     if !clean.success {
         return Err(DoxiteError::LfsFilterFailed {
             target: PUBLICATION_ARCHIVE_REPO_PATH.to_string(),

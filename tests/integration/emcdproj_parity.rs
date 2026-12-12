@@ -680,6 +680,17 @@ fn port_202_094_098_099_101_104_106_109_git_provenance_fetch_and_cas_push() {
     );
 
     // Stale lease (094): advance remote, then push with stale pub_a -> fails; push with fresh -> succeeds!
+    git_ok(
+        &work,
+        &[
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--refmap=",
+            "origin",
+            "+refs/heads/publication:refs/tmp/writer-b-base",
+        ],
+    );
     let tree = git_ok(&work, &["rev-parse", "HEAD^{tree}"]);
     let writer_b = git_ok(
         &work,

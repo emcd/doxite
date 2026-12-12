@@ -2,6 +2,7 @@
 
 mod lfs;
 mod remote;
+mod transport;
 
 use std::{
     collections::BTreeMap,
@@ -24,8 +25,9 @@ pub use self::{
     remote::{
         PushPorcelainClassification, classify_porcelain_push_failure,
         ensure_bound_url_not_rewritten, resolve_push_failure,
-        resolve_push_failure_at, validate_single_origin_destination,
+        resolve_push_failure_in_transport, validate_single_origin_destination,
     },
+    transport::{BOUND_REMOTE_NAME, TransportContext},
 };
 use crate::{
     archive::{ArchiveFormat, inspect_archive_bytes, sha256_bytes},
@@ -33,12 +35,17 @@ use crate::{
 };
 
 /// Ambient Git redirection variables stripped from every subprocess call.
+///
+/// Includes `GIT_CONFIG` because `git config` honors it while transport and
+/// `git remote` commands ignore it, which would otherwise split the effective
+/// config view between validation and transport.
 const STRIPPED_GIT_ENV: &[&str] = &[
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
     "GIT_PREFIX",
     "GIT_COMMON_DIR",
+    "GIT_CONFIG",
 ];
 
 /// Relative path of the published website archive inside Git trees.
@@ -86,39 +93,39 @@ pub enum RemoteBaseline {
     ConfirmedAbsent,
 }
 
-/// Drop guard removing a per-plan isolated fetch ref (`refs/doxite/fetch/*`).
-#[derive(Debug)]
-struct PlanRefGuard {
-    project: PathBuf,
-    ref_name: String,
-}
-
-impl Drop for PlanRefGuard {
-    fn drop(&mut self) {
-        let _ = run_git(
-            &self.project,
-            &["update-ref", "-d", &self.ref_name],
-            &[],
-            None,
-        );
-    }
-}
-
 /// Owned handle to a fetched remote publication baseline and its resources.
 ///
-/// Dropping this handle deletes the per-plan `refs/doxite/fetch/<nonce>` ref
-/// and the plan-owned `TempDir`, leaving shared `FETCH_HEAD`,
-/// `refs/remotes/origin/publication`, and `refs/heads/publication` untouched.
+/// Holds the isolated, rewrite-free [`TransportContext`] (`transport.git` +
+/// frozen config snapshot) used to fetch the baseline so subsequent Apply
+/// transfer, CAS push, and follow-up observation execute in the exact same
+/// frozen routing context. Dropping this handle deletes the temporary
+/// transport store (including `refs/doxite/fetch/<nonce>`) and plan `TempDir`,
+/// leaving project `FETCH_HEAD`, `refs/remotes/origin/publication`, and
+/// `refs/heads/publication` completely untouched.
 #[derive(Debug)]
 pub struct FetchedPublication {
     /// Bound remote baseline state.
     pub baseline: RemoteBaseline,
     /// Concrete destination URL bound for fetch, upload, push, and probe.
     pub bound_url: Option<String>,
-    /// Name of the per-plan fetch ref (for inspection/diagnostics).
+    /// Name of the per-plan fetch ref inside the isolated transport store.
     pub plan_ref: String,
+    transport: Option<TransportContext>,
     _plan_dir: Option<TempDir>,
-    _ref_guard: PlanRefGuard,
+}
+
+impl FetchedPublication {
+    /// Returns the path to the isolated temporary `GIT_DIR` holding `plan_ref`.
+    #[must_use]
+    pub fn transport_git_dir(&self) -> Option<&Path> {
+        self.transport.as_ref().map(TransportContext::git_dir)
+    }
+
+    /// Returns the frozen transport context bound to this fetched baseline.
+    #[must_use]
+    pub(crate) fn transport_context(&self) -> Option<&TransportContext> {
+        self.transport.as_ref()
+    }
 }
 
 /// Generates a process- and plan-unique nonce string.
@@ -207,30 +214,27 @@ pub fn fetch_publication_baseline(
 ) -> DoxiteResult<FetchedPublication> {
     let nonce = generate_nonce();
     let plan_ref = format!("refs/doxite/fetch/{nonce}");
-    let ref_guard = PlanRefGuard {
-        project: project.to_path_buf(),
-        ref_name: plan_ref.clone(),
-    };
 
-    let Some(bound_url) = validate_single_origin_destination(project)? else {
+    let Some(transport) = TransportContext::bind_origin(project)? else {
         return Ok(FetchedPublication {
             baseline: RemoteBaseline::ConfirmedAbsent,
             bound_url: None,
             plan_ref,
+            transport: None,
             _plan_dir: None,
-            _ref_guard: ref_guard,
         });
     };
+    let bound_url = transport.bound_url().to_string();
 
     let refspec = format!("+refs/heads/publication:{plan_ref}");
-    let fetch = run_git(
+    let fetch = transport.run_git(
         project,
         &[
             "fetch",
             "--no-tags",
             "--no-write-fetch-head",
             "--refmap=",
-            &bound_url,
+            BOUND_REMOTE_NAME,
             &refspec,
         ],
         &[],
@@ -238,7 +242,9 @@ pub fn fetch_publication_baseline(
     )?;
 
     if !fetch.success {
-        if query_remote_publication_sha_at(project, &bound_url)?.is_some() {
+        if query_remote_publication_sha_in_transport(project, &transport)?
+            .is_some()
+        {
             return Err(DoxiteError::PublicationSourceInvalidity {
                 target: "publication".to_string(),
                 reason: format!(
@@ -251,12 +257,12 @@ pub fn fetch_publication_baseline(
             baseline: RemoteBaseline::ConfirmedAbsent,
             bound_url: Some(bound_url),
             plan_ref,
+            transport: Some(transport),
             _plan_dir: None,
-            _ref_guard: ref_guard,
         });
     }
 
-    let rev = run_git(
+    let rev = transport.run_git(
         project,
         &["rev-parse", "--verify", "--quiet", &plan_ref],
         &[],
@@ -271,7 +277,12 @@ pub fn fetch_publication_baseline(
     }
 
     let blob_spec = format!("{sha}:{PUBLICATION_ARCHIVE_REPO_PATH}");
-    let cat = run_git(project, &["cat-file", "blob", &blob_spec], &[], None)?;
+    let cat = transport.run_git(
+        project,
+        &["cat-file", "blob", &blob_spec],
+        &[],
+        None,
+    )?;
     if !cat.success {
         return Err(DoxiteError::PublicationSourceInvalidity {
             target: PUBLICATION_ARCHIVE_REPO_PATH.to_string(),
@@ -291,7 +302,7 @@ pub fn fetch_publication_baseline(
     let archive_bytes = if let Some(pointer) = parse_lfs_pointer(&cat.stdout) {
         materialize_lfs_blob(
             project,
-            &bound_url,
+            &transport,
             &plan_ref,
             &cat.stdout,
             &pointer,
@@ -322,8 +333,8 @@ pub fn fetch_publication_baseline(
         },
         bound_url: Some(bound_url),
         plan_ref,
+        transport: Some(transport),
         _plan_dir: Some(plan_dir),
-        _ref_guard: ref_guard,
     })
 }
 
@@ -334,10 +345,13 @@ pub fn fetch_publication_baseline(
 /// Returns [`DoxiteError::PublicationSourceInvalidity`] if `origin` has an
 /// unsupported layout or `ls-remote` fails.
 pub fn remote_has_publication(project: &Path) -> DoxiteResult<bool> {
-    let Some(bound_url) = validate_single_origin_destination(project)? else {
+    let Some(transport) = TransportContext::bind_origin(project)? else {
         return Ok(false);
     };
-    Ok(query_remote_publication_sha_at(project, &bound_url)?.is_some())
+    Ok(
+        query_remote_publication_sha_in_transport(project, &transport)?
+            .is_some(),
+    )
 }
 
 /// Queries `git ls-remote --heads <origin> publication` and returns the SHA.
@@ -349,29 +363,27 @@ pub fn remote_has_publication(project: &Path) -> DoxiteResult<bool> {
 pub fn query_remote_publication_sha(
     project: &Path,
 ) -> DoxiteResult<Option<String>> {
-    let Some(bound_url) = validate_single_origin_destination(project)? else {
+    let Some(transport) = TransportContext::bind_origin(project)? else {
         return Err(DoxiteError::PublicationSourceInvalidity {
             target: "origin".to_string(),
             reason: "origin remote is not configured".to_string(),
         });
     };
-    query_remote_publication_sha_at(project, &bound_url)
+    query_remote_publication_sha_in_transport(project, &transport)
 }
 
-/// Queries `git ls-remote --heads <destination> publication` for a concrete
-/// bound destination URL and returns the SHA.
+/// Queries `git ls-remote --heads doxite-bound publication` inside `transport`.
 ///
 /// # Errors
 ///
 /// Returns [`DoxiteError::PublicationSourceInvalidity`] if `ls-remote` fails.
-pub fn query_remote_publication_sha_at(
+pub fn query_remote_publication_sha_in_transport(
     project: &Path,
-    destination: &str,
+    transport: &TransportContext,
 ) -> DoxiteResult<Option<String>> {
-    ensure_bound_url_not_rewritten(project, destination)?;
-    let probe = run_git(
+    let probe = transport.run_git(
         project,
-        &["ls-remote", "--heads", destination, "publication"],
+        &["ls-remote", "--heads", BOUND_REMOTE_NAME, "publication"],
         &[],
         None,
     )?;
@@ -493,15 +505,36 @@ pub fn prepare_and_push_publication_commit(
     source_sha: &str,
     expected_remote_sha: Option<&str>,
 ) -> DoxiteResult<String> {
-    let Some(bound_url) = validate_single_origin_destination(project)? else {
+    let Some(transport) = TransportContext::bind_origin(project)? else {
         return Err(DoxiteError::PublicationSourceInvalidity {
             target: "origin".to_string(),
             reason: "origin remote is not configured".to_string(),
         });
     };
-    prepare_and_push_publication_commit_to(
+    if let Some(parent_sha) = expected_remote_sha {
+        let obj = format!("{parent_sha}^{{commit}}");
+        let has_parent = transport
+            .run_git(project, &["cat-file", "-e", &obj], &[], None)?
+            .success;
+        if !has_parent {
+            let _ = transport.run_git(
+                project,
+                &[
+                    "fetch",
+                    "--no-tags",
+                    "--no-write-fetch-head",
+                    "--refmap=",
+                    BOUND_REMOTE_NAME,
+                    "+refs/heads/publication:refs/doxite/parent-probe",
+                ],
+                &[],
+                None,
+            )?;
+        }
+    }
+    prepare_and_push_publication_commit_in_context(
         project,
-        &bound_url,
+        &transport,
         staged_archive,
         version,
         source_sha,
@@ -509,8 +542,9 @@ pub fn prepare_and_push_publication_commit(
     )
 }
 
-/// Builds a minimal publication commit and pushes it directly to a concrete
-/// bound destination URL (`destination`), never re-resolving mutable `origin`.
+/// Builds a minimal publication commit and pushes it inside a frozen,
+/// rewrite-free [`TransportContext`], ensuring baseline fetch, LFS transfer,
+/// CAS push, and follow-up observation share one immutable routing boundary.
 ///
 /// # Errors
 ///
@@ -518,9 +552,9 @@ pub fn prepare_and_push_publication_commit(
 /// [`DoxiteError::RemoteLeaseRejected`], [`DoxiteError::RemotePushRejected`],
 /// [`DoxiteError::RemotePushIndeterminate`], or
 /// [`DoxiteError::UnsupportedAttributesLayout`].
-pub fn prepare_and_push_publication_commit_to(
+pub fn prepare_and_push_publication_commit_in_context(
     project: &Path,
-    destination: &str,
+    transport: &TransportContext,
     staged_archive: &Path,
     version: &str,
     source_sha: &str,
@@ -534,10 +568,12 @@ pub fn prepare_and_push_publication_commit_to(
     let policy = inspect_publication_lfs_policy(project, source_sha)?;
 
     let (blob_bytes, lfs_oid) = if policy.uses_lfs {
+        transport.ensure_shared_lfs_cache()?;
         let expected_oid = sha256_bytes(&staged_bytes);
         let expected_size = staged_bytes.len() as u64;
         let pointer_bytes = run_lfs_clean_and_verify(
             project,
+            transport,
             &staged_bytes,
             &expected_oid,
             expected_size,
@@ -547,7 +583,7 @@ pub fn prepare_and_push_publication_commit_to(
         (staged_bytes, None)
     };
 
-    let hash_out = run_git(
+    let hash_out = transport.run_git(
         project,
         &["hash-object", "-w", "--no-filters", "--stdin"],
         &[],
@@ -572,7 +608,7 @@ pub fn prepare_and_push_publication_commit_to(
 
     let archive_cacheinfo =
         format!("100644,{archive_blob_sha},{PUBLICATION_ARCHIVE_REPO_PATH}");
-    let add_archive = run_git(
+    let add_archive = transport.run_git(
         project,
         &["update-index", "--add", "--cacheinfo", &archive_cacheinfo],
         &index_env,
@@ -588,7 +624,7 @@ pub fn prepare_and_push_publication_commit_to(
 
     for (attr_path, attr_blob_sha) in &policy.ancestor_attributes {
         let cacheinfo = format!("100644,{attr_blob_sha},{attr_path}");
-        let add_attr = run_git(
+        let add_attr = transport.run_git(
             project,
             &["update-index", "--add", "--cacheinfo", &cacheinfo],
             &index_env,
@@ -603,7 +639,8 @@ pub fn prepare_and_push_publication_commit_to(
         }
     }
 
-    let tree_out = run_git(project, &["write-tree"], &index_env, None)?;
+    let tree_out =
+        transport.run_git(project, &["write-tree"], &index_env, None)?;
     if !tree_out.success {
         return Err(DoxiteError::GitCommandFailed {
             command: "git write-tree".to_string(),
@@ -622,7 +659,7 @@ pub fn prepare_and_push_publication_commit_to(
     commit_args.push("-m");
     commit_args.push(message.as_str());
 
-    let commit_out = run_git(project, &commit_args, &[], None)?;
+    let commit_out = transport.run_git(project, &commit_args, &[], None)?;
     if !commit_out.success {
         return Err(DoxiteError::GitCommandFailed {
             command: "git commit-tree".to_string(),
@@ -634,10 +671,9 @@ pub fn prepare_and_push_publication_commit_to(
 
     // Explicit fail-closed LFS payload transfer BEFORE advancing the Git ref.
     if let Some(oid) = lfs_oid {
-        ensure_bound_url_not_rewritten(project, destination)?;
-        let lfs_push = run_git(
+        let lfs_push = transport.run_git(
             project,
-            &["lfs", "push", "--object-id", destination, &oid],
+            &["lfs", "push", "--object-id", BOUND_REMOTE_NAME, &oid],
             &[],
             None,
         )?;
@@ -652,15 +688,20 @@ pub fn prepare_and_push_publication_commit_to(
         }
     }
 
-    ensure_bound_url_not_rewritten(project, destination)?;
     let lease_arg = format!(
         "--force-with-lease=publication:{}",
         expected_remote_sha.unwrap_or("")
     );
     let refspec = format!("{prepared_commit_sha}:refs/heads/publication");
-    let push_out = run_git(
+    let push_out = transport.run_git(
         project,
-        &["push", "--porcelain", &lease_arg, destination, &refspec],
+        &[
+            "push",
+            "--porcelain",
+            &lease_arg,
+            BOUND_REMOTE_NAME,
+            &refspec,
+        ],
         &[],
         None,
     )?;
@@ -669,9 +710,9 @@ pub fn prepare_and_push_publication_commit_to(
     }
 
     let porcelain_stdout = String::from_utf8_lossy(&push_out.stdout);
-    resolve_push_failure_at(
+    resolve_push_failure_in_transport(
         project,
-        destination,
+        transport,
         &porcelain_stdout,
         &push_out.stderr,
         &prepared_commit_sha,

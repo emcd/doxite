@@ -39,7 +39,7 @@ use crate::{
     error::{DoxiteError, DoxiteResult},
     git::{
         FetchedPublication, RemoteBaseline, fetch_publication_baseline,
-        generate_nonce, prepare_and_push_publication_commit_to,
+        generate_nonce, prepare_and_push_publication_commit_in_context,
         resolve_source_identity, validate_single_origin_destination,
     },
     inventory::{
@@ -516,16 +516,17 @@ pub fn apply_update_with(
     )?;
 
     let pushed_commit = if plan.request.production {
-        let destination =
-            plan.bound_origin_url.as_deref().ok_or_else(|| {
-                DoxiteError::PublicationSourceInvalidity {
-                    target: "origin".to_string(),
-                    reason: "origin remote is not configured".to_string(),
-                }
+        let transport = plan
+            .fetched
+            .as_ref()
+            .and_then(FetchedPublication::transport_context)
+            .ok_or_else(|| DoxiteError::PublicationSourceInvalidity {
+                target: "origin".to_string(),
+                reason: "origin remote is not configured".to_string(),
             })?;
-        let sha = prepare_and_push_publication_commit_to(
+        let sha = prepare_and_push_publication_commit_in_context(
             &plan.locations.project,
-            destination,
+            transport,
             &staged_archive,
             &plan.request.version,
             &plan.source_sha,
