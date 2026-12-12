@@ -8,6 +8,7 @@ pub mod git;
 pub mod glob;
 pub mod inventory;
 pub mod locations;
+pub mod plan;
 pub mod species;
 pub mod templates;
 pub mod tracks;
@@ -24,9 +25,11 @@ pub use git::{
     PublicationLfsPolicy, PushPorcelainClassification, RemoteBaseline,
     classify_porcelain_push_failure, fetch_publication_baseline,
     generate_nonce, inspect_publication_lfs_policy, parse_lfs_pointer,
-    prepare_and_push_publication_commit, query_remote_publication_sha,
-    remote_has_publication, resolve_push_failure, resolve_release_tag,
-    resolve_source_identity, run_git,
+    prepare_and_push_publication_commit,
+    prepare_and_push_publication_commit_to, query_remote_publication_sha,
+    query_remote_publication_sha_at, remote_has_publication,
+    resolve_push_failure, resolve_push_failure_at, resolve_release_tag,
+    resolve_source_identity, run_git, validate_single_origin_destination,
 };
 pub use glob::fnmatchcase;
 pub use inventory::{
@@ -41,6 +44,12 @@ pub use locations::{
     TEMPLATES_DIR_NAME, TemplateLayers, canonical_config_write_path,
     discover_configuration, discover_project_anchor, discover_template_layers,
     probe_template_file,
+};
+pub use plan::{
+    BoundConfigSelection, FsLocalCommitter, LocalCommitter, ProvenanceRecord,
+    PublicationPlan, SurveyReport, SurveyRequest, UpdateOutcome,
+    UpdateRequest, VersionsManifest, apply_update, apply_update_with,
+    plan_update, survey, update,
 };
 pub use species::{
     CoverageReportFormat, SpeciesMap, SpeciesRole, SpeciesSpec,
