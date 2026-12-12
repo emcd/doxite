@@ -1,8 +1,7 @@
 name: local-releaser
 
-# Consumer-owned starting point for the template `custom-release` gate job.
-# Fill in real release gates; this stub fails loudly until replaced. Never
-# overwritten by template updates (_skip_if_exists).
+# Consumer-owned release gate delegating to local--tester.yaml so release tags
+# verify the live-lfs integration suite on the exact release profile and SHA.
 on:
   workflow_call:
     inputs:
@@ -19,11 +18,11 @@ permissions:
   contents: read
 
 jobs:
-  implement:
-    runs-on: ubuntu-latest
-    steps:
 
-      - name: Fail Loudly Until Implemented
-        run: |
-          echo 'local--releaser.yaml is a stub: implement consumer release gates, keeping the declared inputs.' >&2
-          exit 1
+  live-lfs-release:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/local--tester.yaml
+    with:
+      platforms: ${{ inputs.platforms }}
+      cargo-profile: ${{ inputs.cargo-profile }}

@@ -3,4 +3,6 @@
 mod boundary_guards;
 mod emcdproj_parity;
 mod helpers;
+#[cfg(feature = "live-lfs")]
+mod live_lfs;
 mod robustness_and_cli;

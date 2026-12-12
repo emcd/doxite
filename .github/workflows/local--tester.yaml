@@ -1,8 +1,7 @@
 name: local-tester
 
-# Consumer-owned starting point for the template `custom` gate job. Fill in
-# real gates; this stub fails loudly until replaced. Never overwritten by
-# template updates (_skip_if_exists).
+# Consumer-owned custom gate running real git-lfs round-trip tests behind the
+# non-default `live-lfs` feature while keeping default @gha-1 gates hermetic.
 on:
   workflow_call:
     inputs:
@@ -15,15 +14,93 @@ on:
         required: true
         type: string
 
+env:
+  CARGO_TERM_COLOR: always
+
 permissions:
   contents: read
 
 jobs:
-  implement:
+
+  validate:
     runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      platforms: ${{ steps.check.outputs.platforms }}
+      cargo-profile: ${{ steps.check.outputs.cargo-profile }}
     steps:
 
-      - name: Fail Loudly Until Implemented
+      - name: Validate Inputs
+        id: check
+        shell: bash
+        env:
+          INPUT_PLATFORMS: ${{ inputs.platforms }}
+          INPUT_PROFILE: ${{ inputs.cargo-profile }}
         run: |
-          echo 'local--tester.yaml is a stub: implement consumer gates, keeping the declared inputs.' >&2
-          exit 1
+          set -euo pipefail
+          case "${INPUT_PROFILE}" in
+            dev|release) ;;
+            *) echo "invalid cargo-profile: ${INPUT_PROFILE}" >&2; exit 1;;
+          esac
+          validated="$(printf '%s' "${INPUT_PLATFORMS}" | jq -c 'if type != "array" or length == 0 then error("empty platforms") else . end')"
+          echo "platforms=${validated}" >>"${GITHUB_OUTPUT}"
+          echo "cargo-profile=${INPUT_PROFILE}" >>"${GITHUB_OUTPUT}"
+
+  live-lfs:
+    needs: [validate]
+    strategy:
+      fail-fast: true
+      matrix:
+        platform: ${{ fromJSON(needs.validate.outputs.platforms) }}
+    runs-on: ${{ matrix.platform.runner }}
+    permissions:
+      contents: read
+    steps:
+
+      - name: Check Out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set Up Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Add Target
+        env:
+          TARGET_TRIPLE: ${{ matrix.platform.target }}
+        run: rustup target add "${TARGET_TRIPLE}"
+        shell: bash
+
+      - name: Provision Git LFS
+        env:
+          PLATFORM_OS: ${{ matrix.platform.os }}
+        run: |
+          set -euo pipefail
+          if ! git lfs version >/dev/null 2>&1; then
+            if [[ "${PLATFORM_OS}" == "linux" ]]; then
+              sudo apt-get update && sudo apt-get install --yes git-lfs
+            elif [[ "${PLATFORM_OS}" == "macos" ]]; then
+              brew install git-lfs
+            else
+              echo "unsupported OS for automatic git-lfs install: ${PLATFORM_OS}" >&2
+              exit 1
+            fi
+          fi
+          git lfs version
+        shell: bash
+
+      - name: Install nextest
+        run: cargo install cargo-nextest --version 0.9.146 --locked
+
+      - name: Lint (Clippy, live-lfs)
+        run: cargo clippy --all-targets --features live-lfs -- -D warnings
+
+      - name: Test Live LFS (Dev)
+        if: ${{ needs.validate.outputs.cargo-profile == 'dev' }}
+        run: cargo nextest run --features live-lfs --locked --no-tests=fail --config-file .auxiliary/configuration/nextest.toml -E 'test(live_lfs)'
+
+      - name: Test Live LFS (Release)
+        if: ${{ needs.validate.outputs.cargo-profile == 'release' }}
+        env:
+          RUST_BACKTRACE: '1'
+        run: cargo nextest run --features live-lfs --release --locked --no-tests=fail --config-file .auxiliary/configuration/nextest.toml -E 'test(live_lfs)'
