@@ -2,15 +2,39 @@
 //!
 //! Unaffiliated with any commercial product of the same name.
 
+pub mod archive;
 pub mod error;
+pub mod git;
 pub mod glob;
+pub mod inventory;
 pub mod locations;
 pub mod species;
+pub mod templates;
 pub mod tracks;
 pub mod version;
 
+pub use archive::{
+    ArchiveFormat, inspect_archive_bytes, pack_deterministic_archive,
+    read_archive_member, read_archive_member_from_bytes, safe_extract_archive,
+    safe_extract_archive_bytes, sha256_bytes, sha256_file, snapshot_archive,
+};
 pub use error::{DoxiteError, DoxiteResult};
+pub use git::{
+    FetchedPublication, GitOutput, LfsPointer, PUBLICATION_ARCHIVE_REPO_PATH,
+    PublicationLfsPolicy, PushPorcelainClassification, RemoteBaseline,
+    classify_porcelain_push_failure, fetch_publication_baseline,
+    generate_nonce, inspect_publication_lfs_policy, parse_lfs_pointer,
+    prepare_and_push_publication_commit, query_remote_publication_sha,
+    remote_has_publication, resolve_push_failure, resolve_release_tag,
+    resolve_source_identity, run_git,
+};
 pub use glob::fnmatchcase;
+pub use inventory::{
+    MUTABLE_TOP_LEVEL, VOLATILE_VERSION_FILES, extract_element_ids,
+    reject_alias_collisions, reject_symlinks_in_tree,
+    validate_legacy_inventory, validate_publication_tree,
+    verify_retained_history,
+};
 pub use locations::{
     APPLICATION_NAME, CANONICAL_CONFIG_FILENAME, ConfigSource,
     DiscoveryOverrides, LEGACY_CONFIG_FILENAME, ProjectLocations,
@@ -23,6 +47,10 @@ pub use species::{
     default_species, extract_cobertura_coverage, extract_lcov_coverage,
     extract_species_coverage, parse_species_table, validate_species_id,
     validate_species_relative_path,
+};
+pub use templates::{
+    COVERAGE_TEMPLATE_NAME, SpeciesLink, TemplateEngine,
+    WEBSITE_TEMPLATE_NAME, WebsiteRenderContext, coverage_badge_color,
 };
 pub use tracks::{
     SiteConfiguration, TrackMap, TrackSelector, TrackSpec, default_tracks,
