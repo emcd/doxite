@@ -1,0 +1,42 @@
+name: 'Setup Doxite'
+description: >-
+  Download, verify (SHA-256 and Sigstore provenance), and install a pinned
+  Doxite release binary.
+
+inputs:
+  version:
+    description: >-
+      Exact SemVer 2.0.0 release version of doxite (optional leading v, e.g.
+      0.1.1 or v0.1.1). Floating values are rejected.
+    required: true
+  github-token:
+    description: >-
+      GitHub token used to authenticate gh release download and gh attestation
+      verify requests.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  location:
+    description: >-
+      Canonical absolute path to the installed, verified doxite executable.
+    value: ${{ steps.install.outputs.location }}
+  version:
+    description: >-
+      Normalized bare SemVer version (without leading v).
+    value: ${{ steps.install.outputs.version }}
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      name: Install and Verify Doxite
+      shell: bash
+      env:
+        DOXITE_VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        ACTION_PATH: ${{ github.action_path }}
+        RUNNER_OS: ${{ runner.os }}
+        RUNNER_ARCH: ${{ runner.arch }}
+      run: |
+        "${ACTION_PATH}/install.sh"
