@@ -7,6 +7,18 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-15
+
+### Added
+
+- First-party composite GitHub Action (`.github/actions/setup-doxite`) for
+  downloading pinned `doxite` release binaries on Linux and macOS (`x86_64` and
+  `arm64`) with mandatory SHA-256 checksum (`SHA256SUMS.txt`) and scoped
+  Sigstore build-provenance (`gh attestation verify`) verification before
+  atomic installation and `PATH` exposure.
+- Hermetic integration test suite for `setup-doxite` and GitHub Actions
+  installation documentation in `README.md`.
+
 ## [0.1.0] - 2026-12-14
 
 ### Added
