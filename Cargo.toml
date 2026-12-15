@@ -6,6 +6,12 @@ authors = []
 license = "Apache-2.0"
 edition = "2024"
 rust-version = "1.98"
+readme = "README.md"
+repository = "https://github.com/emcd/doxite"
+homepage = "https://github.com/emcd/doxite"
+documentation = "https://docs.rs/doxite"
+keywords = ["documentation", "static-site", "releases", "coverage", "github-pages"]
+categories = ["command-line-utilities", "development-tools"]
 [lib]
 name = "doxite"
 path = "src/lib.rs"

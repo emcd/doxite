@@ -5,88 +5,123 @@
 [![Package Version](https://img.shields.io/crates/v/doxite)](https://crates.io/crates/doxite/)
 [![Documentation](https://docs.rs/doxite/badge.svg)](https://docs.rs/doxite/)
 
-Static releases page generator for documentation and coverage reports.
+Static releases page generator for versioned documentation and coverage reports.
 
 > **Note:** Unaffiliated with any commercial product of the same name.
 
-`doxite` assembles versioned static documentation and coverage sites into a
-deterministic `.auxiliary/publications/website.tar.xz` archive and live
-`.auxiliary/artifacts/website` tree, supporting Python (`sphinx-html`,
-Cobertura `coverage-pytest`), Rust (`rustdoc`, LCOV `coverage-llvm-cov`),
-package-free documentation repositories, and custom `[species.<id>]`
-declarations.
+When you publish project documentation or coverage reports to a static host
+such as GitHub Pages, each build typically overwrites the previous one.
+`doxite` turns build outputs into a **multi-version static releases site**: it
+retains historical releases in a portable archive, maintains floating version
+aliases (`stable`, `development`, floating majors such as `v1`, or exact-tag
+tracks), generates a landing page and SVG coverage badges, and can publish the
+archive safely to a dedicated Git `publication` branch (with Git LFS support).
 
-All updates follow a **Plan, Gate, Apply** lifecycle: pure pre-validation and
-isolated per-plan fetches, exclusive local advisory locking with baseline-drift
-re-validation, retained-history SHA-256 and HTML5 anchor verification, explicit
-Git LFS upload before ref advancement, compare-and-swap Git publication pushes,
-and rollback-safe local checkpoints.
+It works out of the box for Python (Sphinx + Cobertura XML), Rust (`rustdoc` +
+LCOV), and standalone documentation repositories, and can be extended with
+custom artifact definitions and Jinja2 templates.
+
+## Features
+
+- **Multi-version retention & floating tracks:** Keep past releases browsable
+  alongside floating aliases (`stable`, `development`, `v1`, exact tags) using
+  PEP 440 or SemVer 2.0.0 version ordering.
+- **Multi-language & extensible artifacts:** Built-in defaults for Python
+  (`sphinx-html`, `coverage-pytest`) and Rust (`rustdoc`, `coverage-llvm-cov`,
+  including report-only LCOV without HTML), plus custom TOML declarations.
+- **Customizable templates:** Embedded Jinja2 templates (`website.html.jinja`
+  and `coverage.svg.jinja`) with per-project, per-user, or CLI directory
+  overrides.
+- **Safe, reproducible publishing:** Deterministic `.tar.xz` archives,
+  retained-history integrity checks, optional legacy-link and HTML5 anchor
+  verification, local locking, explicit Git LFS upload verification, and
+  compare-and-swap Git branch pushes.
 
 ## Installation
 
-Add the library crate to your project:
-
-```sh
-cargo add doxite
-```
-
-Install the executable:
+Install the CLI from crates.io:
 
 ```sh
 cargo install doxite
 ```
 
-## Usage
+Prebuilt release binaries for Linux and macOS (`x86_64` and `arm64`) are also
+attached to [GitHub Releases](https://github.com/emcd/doxite/releases).
 
-### Inspect published versions (strictly read-only)
-
-```sh
-doxite survey
-doxite survey --use-extant
-```
-
-Local `survey` reads `versions.json` directly in memory from authoritative
-`.auxiliary/publications/website.tar.xz` whenever present (falling back to
-`.auxiliary/artifacts/website/versions.json` only if no archive exists).
-`survey --use-extant` fetches `origin/publication` into an isolated temporary
-ref (`--refmap=`) without touching local files, `FETCH_HEAD`, or tracking refs.
-
-### Update a local or production releases site
+Or add `doxite` as a Rust library dependency:
 
 ```sh
-# Local build and archive update
-doxite update v1.2.0
-
-# Fetch remote origin/publication baseline, stage, validate, and update locally
-doxite update v1.2.0 --use-extant
-
-# Full production publication (implies --use-extant, verifies tag == HEAD,
-# uploads verified LFS payloads before compare-and-swap push)
-doxite update v1.2.0 --production
-
-# Explicit configuration, legacy-link inventory, or template directory
-doxite update v1.2.0 \
-  --configuration path/to/general.toml \
-  --legacy-inventory path/to/inventory.toml \
-  --templates path/to/templates
+cargo add doxite
 ```
+
+## Quick Start
+
+1. Build your documentation and/or coverage reports into the expected artifact
+   directories under your repository root (for example,
+   `.auxiliary/artifacts/sphinx-html/` or `.auxiliary/artifacts/rustdoc/`).
+2. Assemble or update the local releases site for a version:
+
+   ```sh
+   doxite update v1.2.0
+   ```
+
+   This generates the static site tree (ready to upload to GitHub Pages or any
+   static host) and writes a reproducible archive containing all retained
+   versions.
+
+3. Inspect published versions without modifying any files:
+
+   ```sh
+   doxite survey
+   doxite survey --use-extant
+   ```
+
+4. Publish from CI against the remote `publication` branch:
+
+   ```sh
+   # Restore remote history, stage, validate, and update locally (dry-run push)
+   doxite update v1.2.0 --use-extant
+
+   # Full production publication: verifies release tag matches HEAD, uploads
+   # Git LFS payloads when configured, and pushes with --force-with-lease
+   doxite update v1.2.0 --production
+
+   # Optional explicit configuration, legacy-link inventory, or templates
+   doxite update v1.2.0 \
+     --configuration path/to/general.toml \
+     --legacy-inventory path/to/inventory.toml \
+     --templates path/to/templates
+   ```
+
+## Directory Layout
+
+`doxite` locates the repository root automatically (via Git, or `--project-anchor`)
+and uses `.auxiliary/` beneath it for inputs, configuration, and outputs:
+
+| Path | Purpose |
+|------|---------|
+| `.auxiliary/artifacts/<species>/` | Input build artifacts (e.g., `sphinx-html`, `coverage-pytest`, `rustdoc`, `coverage-llvm-cov`) |
+| `.auxiliary/artifacts/website/` | Generated static site tree (`index.html`, `versions.json`, `provenance.json`, versioned trees, and aliases) |
+| `.auxiliary/publications/website.tar.xz` | Deterministic archive of the full site (also stored on the `publication` branch in `--production` mode) |
+| `.auxiliary/configuration/doxite/general.toml` | Optional project configuration |
+| `.auxiliary/data/doxite/templates/` | Optional project template overrides |
 
 ## Configuration
 
-`doxite` discovers configuration through `approots` in strict precedence order
-(failing closed on any dangling symlink, non-regular, unreadable, or invalid
-entry rather than falling through):
+With no configuration file, `doxite` defaults to `version-scheme = "pep440"`,
+`stable` (`latest-final`) and `development` (`latest-prerelease`) tracks, and
+the built-in Python and Rust artifact species.
+
+Configuration is resolved in precedence order (failing closed on broken or
+unreadable files rather than silently falling back):
 
 1. Explicit `--configuration <PATH>`
-2. Project canonical `.auxiliary/configuration/doxite/general.toml` (sole write
-   target; if a legacy `.auxiliary/configuration/website.toml` also exists,
-   `doxite` proceeds with `doxite/general.toml` and emits a `stderr` warning
-   naming both paths)
-3. Read-only legacy compatibility fallback `.auxiliary/configuration/website.toml`
-   (probed only when `doxite/general.toml` is genuinely absent)
-4. User platform configuration `<user-config>/doxite/general.toml`
-5. Built-in defaults (`version-scheme = "pep440"`, `stable` and `development`
-   tracks, built-in Python and Rust species)
+2. Project `.auxiliary/configuration/doxite/general.toml`
+3. Legacy `.auxiliary/configuration/website.toml` (read-only compatibility
+   fallback when `doxite/general.toml` is absent; ignored with a warning if
+   both exist)
+4. User configuration `<user-config>/doxite/general.toml`
+5. Built-in defaults
 
 ### Example `.auxiliary/configuration/doxite/general.toml`
 
@@ -125,27 +160,25 @@ report-format = "lcov"
 
 ## Template Customization
 
-Default `website.html.jinja` and `coverage.svg.jinja` templates are embedded
-from `data/templates/` at compile time and rendered with MiniJinja (HTML/SVG
-auto-escaping and Python-compatible dict methods enabled).
-
-Override either template per-file in precedence order:
+Default `website.html.jinja` and `coverage.svg.jinja` templates are embedded at
+compile time and rendered with MiniJinja. Override either file individually in
+precedence order:
 
 1. Explicit `--templates <DIR>`
-2. Project-local `<project>/.auxiliary/data/doxite/templates/`
-3. User platform `<user-data>/doxite/templates/`
+2. Project `.auxiliary/data/doxite/templates/`
+3. User `<user-data>/doxite/templates/`
 4. Embedded defaults
 
 ## Development and Testing
 
-Default tests are hermetic and require no network or `git-lfs`:
+Default tests are hermetic and require no network access or `git-lfs`:
 
 ```sh
 cargo nextest run --no-default-features --locked
 ```
 
-Real `git-lfs` round-trip and upload-failure tests run behind the non-default
-`live-lfs` feature (requires `git-lfs` installed):
+Real `git-lfs` round-trip tests run behind the non-default `live-lfs` feature
+(requires `git-lfs` installed):
 
 ```sh
 cargo nextest run --features live-lfs --locked --no-tests=fail -E 'test(live_lfs)'
