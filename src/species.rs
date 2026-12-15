@@ -413,15 +413,19 @@ pub fn extract_cobertura_coverage(path: &Path) -> DoxiteResult<u8> {
                         }
                     })?;
                     if attr.key.as_ref() == b"line-rate" {
-                        let raw = attr.unescape_value().map_err(|error| {
-                            DoxiteError::CoverageExtraction {
-                                path: path.to_path_buf(),
-                                reason: format!(
-                                    "cannot decode line-rate attribute: \
+                        let raw = attr
+                            .normalized_value(
+                                quick_xml::XmlVersion::Implicit1_0,
+                            )
+                            .map_err(|error| {
+                                DoxiteError::CoverageExtraction {
+                                    path: path.to_path_buf(),
+                                    reason: format!(
+                                        "cannot decode line-rate attribute: \
                                      {error}"
-                                ),
-                            }
-                        })?;
+                                    ),
+                                }
+                            })?;
                         root_rate = Some(raw.into_owned());
                         break;
                     }

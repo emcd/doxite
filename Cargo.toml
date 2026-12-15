@@ -9,9 +9,10 @@ rust-version = "1.98"
 readme = "README.md"
 repository = "https://github.com/emcd/doxite"
 homepage = "https://github.com/emcd/doxite"
-documentation = "https://docs.rs/doxite"
+documentation = "https://docs.rs/doxite/"
 keywords = ["documentation", "static-site", "releases", "coverage", "github-pages"]
 categories = ["command-line-utilities", "development-tools"]
+include = ["src/**", "data/**", "Cargo.toml", "Cargo.lock", "CHANGELOG.md", "README.md", "LICENSE.txt", "documentation/**"]
 [lib]
 name = "doxite"
 path = "src/lib.rs"
@@ -32,7 +33,7 @@ lzma-rust2 = { version = "0.15", features = ["xz"] }
 minijinja = { version = "2", features = ["preserve_order"] }
 minijinja-contrib = { version = "2", features = ["pycompat"] }
 pep440_rs = "0.7"
-quick-xml = "0.37"
+quick-xml = "0.41"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

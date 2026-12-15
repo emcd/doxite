@@ -1,0 +1,29 @@
+# cargo-deny supply-chain policy, adapted from python-project-common.
+#
+# Schema follows `cargo deny init` (0.22): severity is per-check default,
+# with explicit ignores below. Baseline allowlists are initial values only:
+# tune advisories, bans, and licenses against a real dependency tree before
+# treating a green run as a reviewed policy. The hook is opt-in
+# (enable_cargo_deny) until then.
+[advisories]
+ignore = []
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "MIT",
+    "BSD-3-Clause",
+    "Zlib",        # foldhash (via serde_json)
+    "Unicode-3.0", # unicode-ident (via proc-macro2 / syn)
+    "MPL-2.0",     # option-ext (via dirs-sys / directories / approots)
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "allow"
+skip = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
