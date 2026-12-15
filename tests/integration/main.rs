@@ -6,3 +6,4 @@ mod helpers;
 #[cfg(feature = "live-lfs")]
 mod live_lfs;
 mod robustness_and_cli;
+mod setup_doxite_action;

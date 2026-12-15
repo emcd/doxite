@@ -48,6 +48,30 @@ cargo install doxite
 Prebuilt release binaries for Linux and macOS (`x86_64` and `arm64`) are also
 attached to [GitHub Releases](https://github.com/emcd/doxite/releases).
 
+### GitHub Actions
+
+Use the first-party `setup-doxite` composite action to download a pinned release
+binary, verify both its SHA-256 checksum (`SHA256SUMS.txt`) and Sigstore build
+provenance (`gh attestation verify`), and place `doxite` on `PATH` without a
+Rust toolchain (Linux and macOS on `x86_64` and `arm64`):
+
+```yaml
+- id: doxite
+  uses: emcd/doxite/.github/actions/setup-doxite@gha-1
+  with:
+    version: '0.1.1' # Exact SemVer required (optional leading 'v')
+```
+
+- **Action pinning:** `@gha-1` tracks the latest compatible v1 action release;
+  security-sensitive workflows can pin an immutable action tag (such as
+  `@gha-1.0`) or a full commit SHA. Action `gha-*` tags are independent of
+  crate `v*` release tags.
+- **Inputs:** `version` (required exact SemVer 2.0.0; floating values such as
+  `latest` are rejected) and `github-token` (optional, defaults to
+  `${{ github.token }}`).
+- **Outputs:** `location` (canonical absolute path to the installed `doxite`
+  executable) and `version` (normalized bare SemVer without leading `v`).
+
 Or add `doxite` as a Rust library dependency:
 
 ```sh
