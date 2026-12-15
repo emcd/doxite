@@ -224,7 +224,7 @@ main() {
 
   TMP_BIN="$(mktemp "${install_dir}/.doxite.XXXXXX")"
   cp -- "${binary_path}" "${TMP_BIN}"
-  chmod 0755 -- "${TMP_BIN}"
+  chmod 0755 "${TMP_BIN}"
 
   local help_output
   help_output="$("${TMP_BIN}" update --help)" \
