@@ -1,0 +1,89 @@
+name: setup-doxite smoke
+
+on:
+  pull_request:
+    branches: ['*']
+    paths:
+      - '.github/actions/setup-doxite/**'
+      - '.github/workflows/setup-doxite-smoke.yaml'
+  push:
+    branches: ['master', 'release-*']
+    paths:
+      - '.github/actions/setup-doxite/**'
+      - '.github/workflows/setup-doxite-smoke.yaml'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Exact SemVer doxite release version to install and verify.'
+        required: false
+        type: string
+        default: '0.1.1'
+
+permissions: {}
+
+jobs:
+
+  initialize:
+    uses: ./.github/workflows/common-initializer.yaml
+    permissions: {}
+
+  smoke:
+    needs: [initialize]
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(needs.initialize.outputs.platforms) }}
+    runs-on: ${{ matrix.platform.runner }}
+    steps:
+
+      - name: Check Out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Doxite
+        id: doxite
+        uses: ./.github/actions/setup-doxite
+        with:
+          version: ${{ inputs.version || '0.1.1' }}
+
+      - name: Verify Installed Binary and Outputs
+        shell: bash
+        env:
+          EXPECTED_VERSION: ${{ inputs.version || '0.1.1' }}
+          EXPECTED_TARGET: ${{ matrix.platform.target }}
+          OUTPUT_LOCATION: ${{ steps.doxite.outputs.location }}
+          OUTPUT_VERSION: ${{ steps.doxite.outputs.version }}
+        run: |
+          set -euo pipefail
+          expected_bare="${EXPECTED_VERSION#v}"
+          if [[ "${OUTPUT_VERSION}" != "${expected_bare}" ]]; then
+            echo "unexpected version output: got '${OUTPUT_VERSION}', want '${expected_bare}'" >&2
+            exit 1
+          fi
+          if [[ "${OUTPUT_LOCATION}" != /* || -L "${OUTPUT_LOCATION}" || ! -f "${OUTPUT_LOCATION}" || ! -x "${OUTPUT_LOCATION}" ]]; then
+            echo "invalid location output: '${OUTPUT_LOCATION}'" >&2
+            exit 1
+          fi
+          if [[ "${OUTPUT_LOCATION}" != *"/${expected_bare}/${EXPECTED_TARGET}/bin/doxite" ]]; then
+            echo "location output does not match expected version/target path: '${OUTPUT_LOCATION}'" >&2
+            exit 1
+          fi
+          resolved_on_path="$(command -v doxite)"
+          if [[ "${resolved_on_path}" != "${OUTPUT_LOCATION}" ]]; then
+            echo "PATH binary '${resolved_on_path}' does not match location '${OUTPUT_LOCATION}'" >&2
+            exit 1
+          fi
+          actual_cli_version="$(doxite --version)"
+          if [[ "${actual_cli_version}" != "doxite ${expected_bare}" ]]; then
+            echo "unexpected doxite --version output: '${actual_cli_version}'" >&2
+            exit 1
+          fi
+          help_out="$(doxite update --help)"
+          if [[ "${help_out}" != *"--configuration"* || "${help_out}" != *"--legacy-inventory"* ]]; then
+            echo "doxite update --help missing expected flags" >&2
+            exit 1
+          fi
+          echo "Verified ${actual_cli_version} at ${OUTPUT_LOCATION} (${EXPECTED_TARGET})"
