@@ -45,15 +45,15 @@ Install the CLI from crates.io:
 cargo install doxite
 ```
 
-Prebuilt release binaries for Linux and macOS (`x86_64` and `arm64`) are also
-attached to [GitHub Releases](https://github.com/emcd/doxite/releases).
+Prebuilt release binaries for Linux, macOS, and Windows (`x86_64` and `arm64`)
+are also attached to [GitHub Releases](https://github.com/emcd/doxite/releases).
 
 ### GitHub Actions
 
 Use the first-party `setup-doxite` composite action to download a pinned release
 binary, verify both its SHA-256 checksum (`SHA256SUMS.txt`) and Sigstore build
 provenance (`gh attestation verify`), and place `doxite` on `PATH` without a
-Rust toolchain (Linux and macOS on `x86_64` and `arm64`):
+Rust toolchain (Linux, macOS, and Windows on `x86_64` and `arm64`):
 
 ```yaml
 - id: doxite
@@ -69,8 +69,9 @@ Rust toolchain (Linux and macOS on `x86_64` and `arm64`):
 - **Inputs:** `version` (required exact SemVer 2.0.0; floating values such as
   `latest` are rejected) and `github-token` (optional, defaults to
   `${{ github.token }}`).
-- **Outputs:** `location` (canonical absolute path to the installed `doxite`
-  executable) and `version` (normalized bare SemVer without leading `v`).
+- **Outputs:** `location` (canonical absolute native path to the installed
+  `doxite` or `doxite.exe` executable) and `version` (normalized bare SemVer
+  without leading `v`).
 
 Or add `doxite` as a Rust library dependency:
 

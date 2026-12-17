@@ -81,6 +81,8 @@ jobs:
               sudo apt-get update && sudo apt-get install --yes git-lfs
             elif [[ "${PLATFORM_OS}" == "macos" ]]; then
               brew install git-lfs
+            elif [[ "${PLATFORM_OS}" == "windows" ]]; then
+              choco install git-lfs --yes --no-progress
             else
               echo "unsupported OS for automatic git-lfs install: ${PLATFORM_OS}" >&2
               exit 1
