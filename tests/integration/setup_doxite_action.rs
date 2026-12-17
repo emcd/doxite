@@ -2,19 +2,21 @@
 
 use std::{
     fs,
-    os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Command, Output},
 };
 
+use doxite::normalize_canonical_path;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
-fn repo_root() -> PathBuf {
+use crate::helpers::{create_dir_link, prepend_to_path};
+
+pub(crate) fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn install_script() -> PathBuf {
+pub(crate) fn install_script() -> PathBuf {
     repo_root().join(".github/actions/setup-doxite/install.sh")
 }
 
@@ -22,7 +24,55 @@ fn action_yaml() -> PathBuf {
     repo_root().join(".github/actions/setup-doxite/action.yaml")
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+/// Locates `bash` (specifically Git for Windows' `bash.exe` on Windows so tests
+/// never hit a WSL stub at `C:\Windows\System32\bash.exe`).
+pub(crate) fn find_bash() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Ok(out) = Command::new("git").arg("--exec-path").output()
+            && out.status.success()
+        {
+            let exec_path =
+                PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+            if let Some(git_root) = exec_path
+                .parent()
+                .and_then(Path::parent)
+                .and_then(Path::parent)
+            {
+                for rel in [r"bin\bash.exe", r"usr\bin\bash.exe"] {
+                    let candidate = git_root.join(rel);
+                    if candidate.is_file() {
+                        return candidate;
+                    }
+                }
+            }
+        }
+        for fallback in [
+            r"C:\Program Files\Git\bin\bash.exe",
+            r"C:\Program Files\Git\usr\bin\bash.exe",
+        ] {
+            let candidate = PathBuf::from(fallback);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+        PathBuf::from("bash.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                let candidate = dir.join("bash");
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+        }
+        PathBuf::from("/bin/bash")
+    }
+}
+
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     let digest = hasher.finalize();
@@ -34,36 +84,93 @@ fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
-fn make_executable(path: &Path) {
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
-        .expect("chmod 0755");
+pub(crate) fn make_executable(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+            .expect("chmod 0755");
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
-fn valid_stub_binary_bytes() -> Vec<u8> {
-    b"#!/usr/bin/env bash\n\
-      if [[ \"${1:-}\" == \"update\" && \"${2:-}\" == \"--help\" ]]; then\n\
-        echo 'Usage: doxite update [OPTIONS] <VERSION>'\n\
-        echo '  --configuration <PATH>'\n\
-        echo '  --legacy-inventory <PATH>'\n\
-        exit 0\n\
-      fi\n\
-      exit 2\n"
-        .to_vec()
+pub(crate) fn valid_stub_binary_bytes() -> Vec<u8> {
+    #[cfg(windows)]
+    {
+        fs::read(env!("CARGO_BIN_EXE_doxite"))
+            .expect("read real doxite.exe for Windows smoke check")
+    }
+    #[cfg(not(windows))]
+    {
+        b"#!/usr/bin/env bash\n\
+          if [[ \"${1:-}\" == \"update\" && \"${2:-}\" == \"--help\" ]]; then\n\
+            echo 'Usage: doxite update [OPTIONS] <VERSION>'\n\
+            echo '  --configuration <PATH>'\n\
+            echo '  --legacy-inventory <PATH>'\n\
+            exit 0\n\
+          fi\n\
+          exit 2\n"
+            .to_vec()
+    }
 }
 
-struct StubFixture {
-    temp: TempDir,
-    stub_bin_dir: PathBuf,
-    payload_dir: PathBuf,
-    log_file: PathBuf,
-    tool_cache: PathBuf,
-    runner_temp: PathBuf,
-    github_path: PathBuf,
-    github_output: PathBuf,
+pub(crate) fn host_runner_platform()
+-> (&'static str, &'static str, &'static str, &'static str) {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        ("Linux", "X64", "x86_64-unknown-linux-gnu", "doxite")
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        ("Linux", "ARM64", "aarch64-unknown-linux-gnu", "doxite")
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        ("macOS", "X64", "x86_64-apple-darwin", "doxite")
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        ("macOS", "ARM64", "aarch64-apple-darwin", "doxite")
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        ("Windows", "X64", "x86_64-pc-windows-msvc", "doxite.exe")
+    }
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    {
+        ("Windows", "ARM64", "aarch64-pc-windows-msvc", "doxite.exe")
+    }
+}
+
+pub(crate) struct StubFixture {
+    pub(crate) temp: TempDir,
+    pub(crate) stub_bin_dir: PathBuf,
+    pub(crate) payload_dir: PathBuf,
+    pub(crate) log_file: PathBuf,
+    pub(crate) tool_cache: PathBuf,
+    pub(crate) runner_temp: PathBuf,
+    pub(crate) github_path: PathBuf,
+    pub(crate) github_output: PathBuf,
+    pub(crate) asset_name: String,
+    pub(crate) posix_temp_root: Option<String>,
 }
 
 impl StubFixture {
-    fn new(target_triple: &str, binary_bytes: &[u8]) -> Self {
+    pub(crate) fn new(target_triple: &str, binary_bytes: &[u8]) -> Self {
+        let is_windows_target = target_triple.contains("windows");
+        Self::with_asset_suffix(
+            target_triple,
+            if is_windows_target { ".exe" } else { "" },
+            binary_bytes,
+        )
+    }
+
+    fn with_asset_suffix(
+        target_triple: &str,
+        suffix: &str,
+        binary_bytes: &[u8],
+    ) -> Self {
         let temp = TempDir::new().expect("tempdir");
         let stub_bin_dir = temp.path().join("stub-bin");
         let payload_dir = temp.path().join("payloads");
@@ -78,7 +185,7 @@ impl StubFixture {
         fs::write(&github_path, "").expect("init github_path");
         fs::write(&github_output, "").expect("init github_output");
 
-        let asset_name = format!("doxite-{target_triple}");
+        let asset_name = format!("doxite-{target_triple}{suffix}");
         let digest = sha256_hex(binary_bytes);
         fs::write(payload_dir.join(&asset_name), binary_bytes)
             .expect("write binary payload");
@@ -104,6 +211,17 @@ set -euo pipefail
   printf '\n'
 } >> "${GH_STUB_LOG}"
 
+map_dir_if_stubbed() {
+  local raw="$1"
+  if [[ -n "${GH_STUB_WIN_PREFIX:-}" && "${raw}" == "${GH_STUB_WIN_PREFIX}"* ]]; then
+    local tail="${raw#"${GH_STUB_WIN_PREFIX}"}"
+    tail="${tail//\\//}"
+    printf '%s%s\n' "${GH_STUB_POSIX_PREFIX}" "${tail}"
+    return
+  fi
+  printf '%s\n' "${raw}"
+}
+
 if [[ "${1:-}" == "release" && "${2:-}" == "download" ]]; then
   dir=''
   declare -a patterns=()
@@ -117,12 +235,13 @@ if [[ "${1:-}" == "release" && "${2:-}" == "download" ]]; then
       *) shift ;;
     esac
   done
+  target_dir="$(map_dir_if_stubbed "${dir}")"
   for pat in "${patterns[@]}"; do
     src="${GH_STUB_PAYLOAD_DIR}/${pat}"
     if [[ -n "${GH_STUB_SYMLINK_ASSET:-}" && "${pat}" == "${GH_STUB_SYMLINK_ASSET}" ]]; then
-      ln -s "${src}" "${dir}/${pat}"
+      ln -s "${src}" "${target_dir}/${pat}"
     elif [[ -e "${src}" ]]; then
-      cp "${src}" "${dir}/${pat}"
+      cp "${src}" "${target_dir}/${pat}"
     fi
   done
   exit 0
@@ -130,7 +249,7 @@ fi
 
 if [[ "${1:-}" == "attestation" && "${2:-}" == "verify" ]]; then
   subject="${3:-}"
-  base="$(basename "${subject}")"
+  base="${subject##*[\\/]}"
   if [[ -n "${GH_STUB_FAIL_ATTEST:-}" && "${base}" == "${GH_STUB_FAIL_ATTEST}" ]]; then
     echo "stubbed attestation failure for ${base}" >&2
     exit 1
@@ -153,14 +272,63 @@ exit 99
             runner_temp,
             github_path,
             github_output,
+            asset_name,
+            posix_temp_root: None,
         }
     }
 
-    fn base_command(&self, version: &str, os: &str, arch: &str) -> Command {
-        let orig_path = std::env::var("PATH").unwrap_or_default();
-        let path_env = format!("{}:{orig_path}", self.stub_bin_dir.display());
-        let mut cmd = Command::new(install_script());
-        cmd.env("PATH", path_env)
+    /// Installs a stub `cygpath` on Unix hosts mapping the fixture's canonical
+    /// temp root to `C:\doxite-win` so Windows runner behavior is tested
+    /// hermetically on Linux/macOS without requiring MSYS2.
+    #[cfg(not(windows))]
+    pub(crate) fn install_unix_cygpath_stub(&mut self) -> String {
+        let canon_root = fs::canonicalize(self.temp.path())
+            .expect("canonicalize temp")
+            .to_str()
+            .expect("utf8")
+            .to_string();
+        let win_prefix = r"C:\doxite-win";
+        let cygpath_stub = self.stub_bin_dir.join("cygpath");
+        let script = format!(
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${{1:-}}" != "-w" ]]; then
+  echo "unexpected cygpath args: $*" >&2
+  exit 2
+fi
+shift
+if [[ "${{1:-}}" == "--" ]]; then
+  shift
+fi
+input="${{1:-}}"
+prefix='{canon_root}'
+if [[ "${{input}}" == "${{prefix}}"* ]]; then
+  tail="${{input#"${{prefix}}"}}"
+  tail="${{tail//\//\\}}"
+  printf '%s%s\n' '{win_prefix}' "${{tail}}"
+  exit 0
+fi
+tail="${{input#/}}"
+tail="${{tail//\//\\}}"
+printf 'C:\\%s\n' "${{tail}}"
+"#
+        );
+        fs::write(&cygpath_stub, script).expect("write cygpath stub");
+        make_executable(&cygpath_stub);
+        self.posix_temp_root = Some(canon_root);
+        win_prefix.to_string()
+    }
+
+    pub(crate) fn base_command(
+        &self,
+        version: &str,
+        os: &str,
+        arch: &str,
+    ) -> Command {
+        let path_env = prepend_to_path(&self.stub_bin_dir);
+        let mut cmd = Command::new(find_bash());
+        cmd.arg(install_script())
+            .env("PATH", path_env)
             .env("DOXITE_VERSION", version)
             .env("RUNNER_OS", os)
             .env("RUNNER_ARCH", arch)
@@ -171,10 +339,14 @@ exit 99
             .env("GH_TOKEN", "stub-token")
             .env("GH_STUB_LOG", &self.log_file)
             .env("GH_STUB_PAYLOAD_DIR", &self.payload_dir);
+        if let Some(posix_root) = &self.posix_temp_root {
+            cmd.env("GH_STUB_WIN_PREFIX", r"C:\doxite-win")
+                .env("GH_STUB_POSIX_PREFIX", posix_root);
+        }
         cmd
     }
 
-    fn gh_calls(&self) -> Vec<Vec<String>> {
+    pub(crate) fn gh_calls(&self) -> Vec<Vec<String>> {
         if !self.log_file.exists() {
             return Vec::new();
         }
@@ -185,7 +357,7 @@ exit 99
             .collect()
     }
 
-    fn assert_workflow_files_empty(&self) {
+    pub(crate) fn assert_workflow_files_empty(&self) {
         assert_eq!(
             fs::read_to_string(&self.github_path).expect("read github_path"),
             "",
@@ -199,7 +371,7 @@ exit 99
         );
     }
 
-    fn expected_install_dir(
+    pub(crate) fn expected_install_dir(
         &self,
         bare_version: &str,
         triple: &str,
@@ -212,7 +384,7 @@ exit 99
     }
 }
 
-fn assert_failed(out: &Output, label: &str) {
+pub(crate) fn assert_failed(out: &Output, label: &str) {
     assert!(
         !out.status.success(),
         "{label}: expected non-zero exit, stdout={}, stderr={}",
@@ -221,7 +393,7 @@ fn assert_failed(out: &Output, label: &str) {
     );
 }
 
-fn assert_succeeded(out: &Output, label: &str) {
+pub(crate) fn assert_succeeded(out: &Output, label: &str) {
     assert!(
         out.status.success(),
         "{label}: expected exit 0, stdout={}, stderr={}",
@@ -265,13 +437,12 @@ fn rejects_invalid_floating_and_leading_zero_versions_before_gh() {
         "0.1.1/extra",
         "0.1.1\nextra",
     ];
+    let (host_os, host_arch, host_triple, _) = host_runner_platform();
     for raw in invalid_cases {
-        let fixture = StubFixture::new(
-            "x86_64-unknown-linux-gnu",
-            &valid_stub_binary_bytes(),
-        );
+        let fixture =
+            StubFixture::new(host_triple, &valid_stub_binary_bytes());
         let out = fixture
-            .base_command(raw, "Linux", "X64")
+            .base_command(raw, host_os, host_arch)
             .output()
             .expect("run install.sh");
         assert_failed(&out, &format!("version={raw:?}"));
@@ -295,13 +466,12 @@ fn accepts_valid_semver_controls_and_normalizes_version() {
         ("1.2.3-01a", "1.2.3-01a"),
         ("1.2.3+001", "1.2.3+001"),
     ];
+    let (host_os, host_arch, host_triple, _) = host_runner_platform();
     for (input, expected_bare) in valid_cases {
-        let fixture = StubFixture::new(
-            "x86_64-unknown-linux-gnu",
-            &valid_stub_binary_bytes(),
-        );
+        let fixture =
+            StubFixture::new(host_triple, &valid_stub_binary_bytes());
         let out = fixture
-            .base_command(input, "Linux", "X64")
+            .base_command(input, host_os, host_arch)
             .output()
             .expect("run install.sh");
         assert_succeeded(&out, &format!("version={input}"));
@@ -324,17 +494,16 @@ fn accepts_valid_semver_controls_and_normalizes_version() {
 #[test]
 fn rejects_unsupported_runner_platforms_before_gh() {
     let unsupported = [
-        ("Windows", "X64"),
+        ("Windows", "X86"),
         ("Linux", "X86"),
         ("FreeBSD", "X64"),
         ("", "X64"),
         ("Linux", ""),
     ];
+    let (_, _, host_triple, _) = host_runner_platform();
     for (os, arch) in unsupported {
-        let fixture = StubFixture::new(
-            "x86_64-unknown-linux-gnu",
-            &valid_stub_binary_bytes(),
-        );
+        let fixture =
+            StubFixture::new(host_triple, &valid_stub_binary_bytes());
         let out = fixture
             .base_command("0.1.1", os, arch)
             .output()
@@ -349,99 +518,24 @@ fn rejects_unsupported_runner_platforms_before_gh() {
 }
 
 #[test]
-fn maps_all_four_platforms_and_verifies_exact_gh_arguments() {
-    let matrix = [
-        ("Linux", "X64", "x86_64-unknown-linux-gnu"),
-        ("Linux", "ARM64", "aarch64-unknown-linux-gnu"),
-        ("macOS", "X64", "x86_64-apple-darwin"),
-        ("macOS", "ARM64", "aarch64-apple-darwin"),
-    ];
-    for (os, arch, triple) in matrix {
-        let fixture = StubFixture::new(triple, &valid_stub_binary_bytes());
-        let out = fixture
-            .base_command("v0.1.1", os, arch)
-            .output()
-            .expect("run install.sh");
-        assert_succeeded(&out, &format!("{os}/{arch}"));
-
-        let asset = format!("doxite-{triple}");
-        let calls = fixture.gh_calls();
-        assert_eq!(calls.len(), 3, "expected 1 download + 2 verify calls");
-
-        let dl = &calls[0];
-        assert_eq!(dl[0], "release");
-        assert_eq!(dl[1], "download");
-        assert_eq!(dl[2], "--repo");
-        assert_eq!(dl[3], "emcd/doxite");
-        assert_eq!(dl[4], "--dir");
-        let staging_dir = &dl[5];
-        assert!(
-            staging_dir.starts_with('/'),
-            "staging dir must be absolute: {staging_dir}"
-        );
-        assert!(
-            !Path::new(staging_dir).exists(),
-            "staging dir must be cleaned up on exit"
-        );
-        assert_eq!(
-            &dl[6..],
-            &[
-                "--pattern",
-                asset.as_str(),
-                "--pattern",
-                "SHA256SUMS.txt",
-                "--pattern",
-                "doxite-provenance.sigstore.json",
-                "--",
-                "v0.1.1",
-            ]
-        );
-
-        let bundle = format!("{staging_dir}/doxite-provenance.sigstore.json");
-        let expected_subjects = [
-            format!("{staging_dir}/SHA256SUMS.txt"),
-            format!("{staging_dir}/{asset}"),
-        ];
-        for (idx, subject) in expected_subjects.iter().enumerate() {
-            assert_eq!(
-                calls[idx + 1],
-                vec![
-                    "attestation",
-                    "verify",
-                    subject.as_str(),
-                    "--bundle",
-                    bundle.as_str(),
-                    "--repo",
-                    "emcd/doxite",
-                    "--signer-workflow",
-                    "emcd/doxite/.github/workflows/releaser.yaml",
-                    "--source-ref",
-                    "refs/tags/v0.1.1",
-                    "--deny-self-hosted-runners",
-                ]
-            );
-        }
-    }
-}
-
-#[test]
 fn accepts_binary_mode_crlf_uppercase_and_multi_entry_checksums() {
     let binary = valid_stub_binary_bytes();
-    let triple = "x86_64-unknown-linux-gnu";
-    let fixture = StubFixture::new(triple, &binary);
+    let (host_os, host_arch, host_triple, _) = host_runner_platform();
+    let fixture = StubFixture::new(host_triple, &binary);
     let upper = sha256_hex(&binary).to_ascii_uppercase();
     let other_digest = "0".repeat(64);
     fs::write(
         fixture.payload_dir.join("SHA256SUMS.txt"),
         format!(
-            "{other_digest}  doxite-aarch64-unknown-linux-gnu\r\n\
-             {upper} *doxite-{triple}\r\n"
+            "{other_digest}  doxite-other-target\r\n\
+             {upper} *{}\r\n",
+            fixture.asset_name
         ),
     )
     .expect("rewrite checksums");
 
     let out = fixture
-        .base_command("0.1.1", "Linux", "X64")
+        .base_command("0.1.1", host_os, host_arch)
         .output()
         .expect("run install.sh");
     assert_succeeded(&out, "binary-mode uppercase CRLF checksum");
@@ -450,26 +544,24 @@ fn accepts_binary_mode_crlf_uppercase_and_multi_entry_checksums() {
 #[test]
 fn refuses_checksum_mismatch_missing_prefixed_and_duplicate_entries() {
     let binary = valid_stub_binary_bytes();
-    let triple = "x86_64-unknown-linux-gnu";
-    let asset = format!("doxite-{triple}");
+    let (host_os, host_arch, host_triple, bin_name) = host_runner_platform();
+    let suffix = if host_os == "Windows" { ".exe" } else { "" };
+    let asset = format!("doxite-{host_triple}{suffix}");
     let good = sha256_hex(&binary);
     let bad = "f".repeat(64);
     let cases = [
         ("mismatch", format!("{bad}  {asset}\n")),
-        (
-            "missing",
-            format!("{good}  doxite-aarch64-unknown-linux-gnu\n"),
-        ),
+        ("missing", format!("{good}  doxite-other-target\n")),
         ("path-prefix", format!("{good}  ./{asset}\n")),
         ("duplicate", format!("{good}  {asset}\n{good}  {asset}\n")),
     ];
 
     for (label, content) in cases {
-        let fixture = StubFixture::new(triple, &binary);
+        let fixture = StubFixture::new(host_triple, &binary);
         fs::write(fixture.payload_dir.join("SHA256SUMS.txt"), content)
             .expect("write checksums");
         let out = fixture
-            .base_command("0.1.1", "Linux", "X64")
+            .base_command("0.1.1", host_os, host_arch)
             .output()
             .expect("run install.sh");
         assert_failed(&out, label);
@@ -481,8 +573,8 @@ fn refuses_checksum_mismatch_missing_prefixed_and_duplicate_entries() {
         fixture.assert_workflow_files_empty();
         assert!(
             !fixture
-                .expected_install_dir("0.1.1", triple)
-                .join("doxite")
+                .expected_install_dir("0.1.1", host_triple)
+                .join(bin_name)
                 .exists(),
             "{label}: target binary must not exist"
         );
@@ -491,22 +583,28 @@ fn refuses_checksum_mismatch_missing_prefixed_and_duplicate_entries() {
 
 #[test]
 fn refuses_symlink_downloaded_asset_and_attestation_failures() {
-    let triple = "x86_64-unknown-linux-gnu";
-    let asset = format!("doxite-{triple}");
+    let (host_os, host_arch, host_triple, bin_name) = host_runner_platform();
 
-    let symlink_fixture = StubFixture::new(triple, &valid_stub_binary_bytes());
-    let out = symlink_fixture
-        .base_command("0.1.1", "Linux", "X64")
-        .env("GH_STUB_SYMLINK_ASSET", &asset)
-        .output()
-        .expect("run install.sh");
-    assert_failed(&out, "symlink asset");
-    symlink_fixture.assert_workflow_files_empty();
+    #[cfg(unix)]
+    {
+        let symlink_fixture =
+            StubFixture::new(host_triple, &valid_stub_binary_bytes());
+        let out = symlink_fixture
+            .base_command("0.1.1", host_os, host_arch)
+            .env("GH_STUB_SYMLINK_ASSET", &symlink_fixture.asset_name)
+            .output()
+            .expect("run install.sh");
+        assert_failed(&out, "symlink asset");
+        symlink_fixture.assert_workflow_files_empty();
+    }
 
-    for fail_subject in ["SHA256SUMS.txt", asset.as_str()] {
-        let fixture = StubFixture::new(triple, &valid_stub_binary_bytes());
+    let sample = StubFixture::new(host_triple, &valid_stub_binary_bytes());
+    let asset_name = sample.asset_name.clone();
+    for fail_subject in ["SHA256SUMS.txt", asset_name.as_str()] {
+        let fixture =
+            StubFixture::new(host_triple, &valid_stub_binary_bytes());
         let out = fixture
-            .base_command("0.1.1", "Linux", "X64")
+            .base_command("0.1.1", host_os, host_arch)
             .env("GH_STUB_FAIL_ATTEST", fail_subject)
             .output()
             .expect("run install.sh");
@@ -514,8 +612,8 @@ fn refuses_symlink_downloaded_asset_and_attestation_failures() {
         fixture.assert_workflow_files_empty();
         assert!(
             !fixture
-                .expected_install_dir("0.1.1", triple)
-                .join("doxite")
+                .expected_install_dir("0.1.1", host_triple)
+                .join(bin_name)
                 .exists(),
             "binary must not be installed on attestation failure"
         );
@@ -524,17 +622,18 @@ fn refuses_symlink_downloaded_asset_and_attestation_failures() {
 
 #[test]
 fn refuses_existing_directory_and_directory_symlink_targets() {
-    let triple = "x86_64-unknown-linux-gnu";
+    let (host_os, host_arch, host_triple, bin_name) = host_runner_platform();
     for is_symlink in [false, true] {
-        let fixture = StubFixture::new(triple, &valid_stub_binary_bytes());
-        let install_dir = fixture.expected_install_dir("0.1.1", triple);
+        let fixture =
+            StubFixture::new(host_triple, &valid_stub_binary_bytes());
+        let install_dir = fixture.expected_install_dir("0.1.1", host_triple);
         fs::create_dir_all(&install_dir).expect("mkdir install_dir");
-        let target = install_dir.join("doxite");
+        let target = install_dir.join(bin_name);
 
         let real_dir = if is_symlink {
             let outside = fixture.temp.path().join("linked-target-dir");
             fs::create_dir_all(&outside).expect("mkdir outside");
-            symlink(&outside, &target).expect("symlink dir");
+            assert!(create_dir_link(&outside, &target), "link dir target");
             outside
         } else {
             fs::create_dir_all(&target).expect("mkdir target dir");
@@ -544,7 +643,7 @@ fn refuses_existing_directory_and_directory_symlink_targets() {
         fs::write(&sentinel, "preserve-me").expect("write sentinel");
 
         let out = fixture
-            .base_command("0.1.1", "Linux", "X64")
+            .base_command("0.1.1", host_os, host_arch)
             .output()
             .expect("run install.sh");
         assert_failed(
@@ -572,20 +671,21 @@ fn refuses_existing_directory_and_directory_symlink_targets() {
             .collect();
         assert_eq!(
             install_entries,
-            vec!["doxite"],
-            "no temporary .doxite.* file may remain"
+            vec![bin_name],
+            "no temporary .doxite-stage.* entry may remain"
         );
     }
 }
 
 #[test]
 fn canonicalizes_relative_tool_cache_and_runner_temp_to_absolute_paths() {
-    let triple = "x86_64-unknown-linux-gnu";
+    let (host_os, host_arch, host_triple, bin_name) = host_runner_platform();
     for use_tool_cache in [true, false] {
-        let fixture = StubFixture::new(triple, &valid_stub_binary_bytes());
+        let fixture =
+            StubFixture::new(host_triple, &valid_stub_binary_bytes());
         let work_cwd = fixture.temp.path().join("work-cwd");
         fs::create_dir_all(&work_cwd).expect("mkdir work_cwd");
-        let mut cmd = fixture.base_command("0.1.1", "Linux", "X64");
+        let mut cmd = fixture.base_command("0.1.1", host_os, host_arch);
         cmd.current_dir(&work_cwd)
             .env("CDPATH", fixture.temp.path());
         if use_tool_cache {
@@ -609,20 +709,22 @@ fn canonicalizes_relative_tool_cache_and_runner_temp_to_absolute_paths() {
         } else {
             "rel-temp"
         };
-        let canonical_dir = fs::canonicalize(
-            work_cwd
-                .join(expected_rel)
-                .join("doxite/0.1.1")
-                .join(triple)
-                .join("bin"),
-        )
-        .expect("canonicalize install dir");
-        let expected_bin = canonical_dir.join("doxite");
+        let canonical_dir = normalize_canonical_path(
+            fs::canonicalize(
+                work_cwd
+                    .join(expected_rel)
+                    .join("doxite")
+                    .join("0.1.1")
+                    .join(host_triple)
+                    .join("bin"),
+            )
+            .expect("canonicalize install dir"),
+        );
+        let expected_bin = canonical_dir.join(bin_name);
 
         let path_line = fs::read_to_string(&fixture.github_path)
             .expect("read github_path");
         assert_eq!(path_line, format!("{}\n", canonical_dir.display()));
-        assert!(path_line.starts_with('/'));
 
         let output_text = fs::read_to_string(&fixture.github_output)
             .expect("read github_output");
@@ -669,18 +771,19 @@ fn refuses_smoke_check_failures_and_cleans_up_staged_binary() {
         assert_eq!(
             remaining,
             vec!["doxite"],
-            "{label}: staged temp must be removed"
+            "{label}: staged temp directory must be removed"
         );
     }
 }
 
 #[test]
 fn refuses_newline_and_carriage_return_in_install_path() {
-    let triple = "x86_64-unknown-linux-gnu";
+    let (host_os, host_arch, host_triple, _) = host_runner_platform();
     for bad_root in ["bad\npath", "bad\rpath"] {
-        let fixture = StubFixture::new(triple, &valid_stub_binary_bytes());
+        let fixture =
+            StubFixture::new(host_triple, &valid_stub_binary_bytes());
         let out = fixture
-            .base_command("0.1.1", "Linux", "X64")
+            .base_command("0.1.1", host_os, host_arch)
             .env("RUNNER_TOOL_CACHE", bad_root)
             .output()
             .expect("run install.sh");
@@ -695,19 +798,19 @@ fn refuses_newline_and_carriage_return_in_install_path() {
 
 #[test]
 fn clean_end_to_end_install_with_real_doxite_binary_and_no_cache_bypass() {
-    let triple = "x86_64-unknown-linux-gnu";
+    let (host_os, host_arch, host_triple, bin_name) = host_runner_platform();
     let real_bin_bytes =
         fs::read(env!("CARGO_BIN_EXE_doxite")).expect("read real doxite bin");
-    let fixture = StubFixture::new(triple, &real_bin_bytes);
+    let fixture = StubFixture::new(host_triple, &real_bin_bytes);
 
-    let install_dir = fixture.expected_install_dir("0.1.1", triple);
+    let install_dir = fixture.expected_install_dir("0.1.1", host_triple);
     fs::create_dir_all(&install_dir).expect("mkdir install_dir");
-    let target_bin = install_dir.join("doxite");
+    let target_bin = install_dir.join(bin_name);
     fs::write(&target_bin, b"stale-unverified-cache")
         .expect("seed stale cache binary");
 
     let out = fixture
-        .base_command("v0.1.1", "Linux", "X64")
+        .base_command("v0.1.1", host_os, host_arch)
         .output()
         .expect("run install.sh");
     assert_succeeded(&out, "clean e2e install");
@@ -722,19 +825,25 @@ fn clean_end_to_end_install_with_real_doxite_binary_and_no_cache_bypass() {
         meta.file_type().is_file(),
         "installed target must be regular file"
     );
-    assert_eq!(
-        meta.permissions().mode() & 0o777,
-        0o755,
-        "installed binary must have mode 0755"
-    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            meta.permissions().mode() & 0o777,
+            0o755,
+            "installed binary must have mode 0755"
+        );
+    }
     assert_eq!(
         fs::read(&target_bin).expect("read installed bin"),
         real_bin_bytes,
         "installed binary must match verified real doxite executable"
     );
 
-    let canonical_dir = fs::canonicalize(&install_dir).expect("canon dir");
-    let canonical_bin = canonical_dir.join("doxite");
+    let canonical_dir = normalize_canonical_path(
+        fs::canonicalize(&install_dir).expect("canon dir"),
+    );
+    let canonical_bin = canonical_dir.join(bin_name);
     assert_eq!(
         fs::read_to_string(&fixture.github_path).expect("read github_path"),
         format!("{}\n", canonical_dir.display())
@@ -748,14 +857,14 @@ fn clean_end_to_end_install_with_real_doxite_binary_and_no_cache_bypass() {
 
 #[test]
 fn refuses_nonzero_checksum_tool_even_with_valid_digest_output() {
-    let triple = "x86_64-unknown-linux-gnu";
+    let (host_os, host_arch, host_triple, bin_name) = host_runner_platform();
     let binary = valid_stub_binary_bytes();
-    let fixture = StubFixture::new(triple, &binary);
+    let fixture = StubFixture::new(host_triple, &binary);
     let digest = sha256_hex(&binary);
 
-    let install_dir = fixture.expected_install_dir("0.1.1", triple);
+    let install_dir = fixture.expected_install_dir("0.1.1", host_triple);
     fs::create_dir_all(&install_dir).expect("mkdir install_dir");
-    let target_bin = install_dir.join("doxite");
+    let target_bin = install_dir.join(bin_name);
     fs::write(&target_bin, "existing-binary").expect("seed existing binary");
 
     let fake_sha = fixture.stub_bin_dir.join("sha256sum");
@@ -767,7 +876,7 @@ fn refuses_nonzero_checksum_tool_even_with_valid_digest_output() {
     make_executable(&fake_sha);
 
     let out = fixture
-        .base_command("0.1.1", "Linux", "X64")
+        .base_command("0.1.1", host_os, host_arch)
         .output()
         .expect("run install.sh");
     assert_failed(&out, "nonzero sha256sum exit");
@@ -784,6 +893,7 @@ fn refuses_nonzero_checksum_tool_even_with_valid_digest_output() {
     fixture.assert_workflow_files_empty();
 }
 
+#[cfg(unix)]
 #[test]
 fn refuses_symlinked_install_dir_whose_physical_path_ends_with_lf() {
     let triple = "x86_64-unknown-linux-gnu";
@@ -798,7 +908,8 @@ fn refuses_symlinked_install_dir_whose_physical_path_ends_with_lf() {
 
     let parent = fixture.tool_cache.join("doxite/0.1.1").join(triple);
     fs::create_dir_all(&parent).expect("mkdir parent");
-    symlink(&trailing_lf, parent.join("bin")).expect("symlink bin -> lf dir");
+    std::os::unix::fs::symlink(&trailing_lf, parent.join("bin"))
+        .expect("symlink bin -> lf dir");
 
     let out = fixture
         .base_command("0.1.1", "Linux", "X64")
@@ -823,10 +934,10 @@ fn refuses_symlinked_install_dir_whose_physical_path_ends_with_lf() {
 
 #[test]
 fn omits_untrusted_multiline_version_from_diagnostic_output() {
-    let triple = "x86_64-unknown-linux-gnu";
-    let fixture = StubFixture::new(triple, &valid_stub_binary_bytes());
+    let (host_os, host_arch, host_triple, _) = host_runner_platform();
+    let fixture = StubFixture::new(host_triple, &valid_stub_binary_bytes());
     let out = fixture
-        .base_command("0.1.1\nBENIGN_MULTILINE_MARKER", "Linux", "X64")
+        .base_command("0.1.1\nBENIGN_MULTILINE_MARKER", host_os, host_arch)
         .output()
         .expect("run install.sh");
     assert_failed(&out, "multiline invalid version");

@@ -382,11 +382,14 @@ fn readonly_live_archive_restores_metadata_on_step1_and_step2_failures_and_never
     }
     #[cfg(windows)]
     {
-        let mut ext_rw = fs::metadata(&external_archive)
-            .expect("ext meta")
-            .permissions();
-        ext_rw.set_readonly(false);
-        let _ = fs::set_permissions(&external_archive, ext_rw);
+        #[allow(clippy::permissions_set_readonly_false)]
+        {
+            let mut ext_rw = fs::metadata(&external_archive)
+                .expect("ext meta")
+                .permissions();
+            ext_rw.set_readonly(false);
+            let _ = fs::set_permissions(&external_archive, ext_rw);
+        }
     }
 }
 
