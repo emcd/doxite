@@ -6,7 +6,10 @@ use indexmap::IndexMap;
 use quick_xml::{Reader, events::Event};
 use serde::{Deserialize, Serialize};
 
-use crate::error::{DoxiteError, DoxiteResult};
+use crate::{
+    error::{DoxiteError, DoxiteResult},
+    namespace::{is_reserved_dos_device_name, validate_windows_safe_segment},
+};
 
 /// Functional role of an artifact species on the releases page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -198,6 +201,15 @@ pub fn validate_species_id(id: &str) -> DoxiteResult<()> {
             reason: "species identifier must be kebab-case".to_string(),
         });
     }
+    if is_reserved_dos_device_name(id) {
+        return Err(DoxiteError::SpeciesInvalidity {
+            species: id.to_string(),
+            reason: format!(
+                "reserved Windows device name '{id}' rejected in species \
+                 identifier"
+            ),
+        });
+    }
     Ok(())
 }
 
@@ -235,6 +247,12 @@ pub fn validate_species_relative_path(
                 reason: format!("traversal or invalid segment in '{field}'"),
             });
         }
+        validate_windows_safe_segment(segment).map_err(|reason| {
+            DoxiteError::SpeciesInvalidity {
+                species: species.to_string(),
+                reason: format!("invalid '{field}' segment: {reason}"),
+            }
+        })?;
     }
     Ok(normalized)
 }

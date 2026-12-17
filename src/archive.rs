@@ -11,7 +11,13 @@ use lzma_rust2::{XzOptions, XzReader, XzWriter};
 use sha2::{Digest, Sha256};
 use tar::{Archive, Builder, EntryType, Header};
 
-use crate::error::{DoxiteError, DoxiteResult};
+use crate::{
+    error::{DoxiteError, DoxiteResult},
+    namespace::{
+        EntryKind, ExclusiveTreeWriter, FsDirHostOps, NamespacePreflight,
+        is_symlink_or_reparse_link, validate_windows_safe_relative_path,
+    },
+};
 
 /// Archive container + compression format abstraction.
 ///
@@ -97,6 +103,7 @@ pub fn inspect_archive_bytes(
                 reason: format!("unreadable archive: {error}"),
             })?;
 
+    let mut preflight = NamespacePreflight::new();
     let mut manifest = BTreeMap::new();
     for entry_result in entries {
         let mut entry =
@@ -104,16 +111,32 @@ pub fn inspect_archive_bytes(
                 target: label.to_string(),
                 reason: format!("unreadable archive member: {error}"),
             })?;
-        let validated = validate_tar_member(&entry, label)?;
-        if let Some(ValidatedMember::File(relative)) = validated {
-            let mut content = Vec::new();
-            entry.read_to_end(&mut content).map_err(|error| {
-                DoxiteError::ArchiveInvalidity {
-                    target: relative.clone(),
-                    reason: format!("cannot read archive member: {error}"),
-                }
-            })?;
-            manifest.insert(relative, sha256_bytes(&content));
+        match validate_tar_member(&entry, label)? {
+            None => {},
+            Some(ValidatedMember::Directory(relative)) => {
+                preflight
+                    .register(&relative, EntryKind::Directory)
+                    .map_err(|reason| DoxiteError::ArchiveInvalidity {
+                        target: relative,
+                        reason,
+                    })?;
+            },
+            Some(ValidatedMember::File(relative)) => {
+                preflight.register(&relative, EntryKind::File).map_err(
+                    |reason| DoxiteError::ArchiveInvalidity {
+                        target: relative.clone(),
+                        reason,
+                    },
+                )?;
+                let mut content = Vec::new();
+                entry.read_to_end(&mut content).map_err(|error| {
+                    DoxiteError::ArchiveInvalidity {
+                        target: relative.clone(),
+                        reason: format!("cannot read archive member: {error}"),
+                    }
+                })?;
+                manifest.insert(relative, sha256_bytes(&content));
+            },
         }
     }
 
@@ -204,6 +227,7 @@ pub fn read_archive_member_from_bytes(
                 reason: format!("unreadable archive: {error}"),
             })?;
 
+    let mut preflight = NamespacePreflight::new();
     let mut found = None;
     for entry_result in entries {
         let mut entry =
@@ -211,18 +235,36 @@ pub fn read_archive_member_from_bytes(
                 target: label.to_string(),
                 reason: format!("unreadable archive member: {error}"),
             })?;
-        let validated = validate_tar_member(&entry, label)?;
-        if let Some(ValidatedMember::File(relative)) = validated
-            && relative == target_norm
-        {
-            let mut content = Vec::new();
-            entry.read_to_end(&mut content).map_err(|error| {
-                DoxiteError::ArchiveInvalidity {
-                    target: relative,
-                    reason: format!("cannot read archive member: {error}"),
+        match validate_tar_member(&entry, label)? {
+            None => {},
+            Some(ValidatedMember::Directory(relative)) => {
+                preflight
+                    .register(&relative, EntryKind::Directory)
+                    .map_err(|reason| DoxiteError::ArchiveInvalidity {
+                        target: relative,
+                        reason,
+                    })?;
+            },
+            Some(ValidatedMember::File(relative)) => {
+                preflight.register(&relative, EntryKind::File).map_err(
+                    |reason| DoxiteError::ArchiveInvalidity {
+                        target: relative.clone(),
+                        reason,
+                    },
+                )?;
+                if relative == target_norm {
+                    let mut content = Vec::new();
+                    entry.read_to_end(&mut content).map_err(|error| {
+                        DoxiteError::ArchiveInvalidity {
+                            target: relative,
+                            reason: format!(
+                                "cannot read archive member: {error}"
+                            ),
+                        }
+                    })?;
+                    found = Some(content);
                 }
-            })?;
-            found = Some(content);
+            },
         }
     }
 
@@ -296,8 +338,10 @@ pub fn safe_extract_archive_bytes(
     let mut tar_bytes = Vec::new();
     decompress_archive(bytes, format, label, &mut tar_bytes)?;
 
-    // Pass 1: validate every member before writing anything to disk.
+    // Pass 1: validate every member and implicit ancestor namespace in memory
+    // before creating any directory or writing any file to disk.
     {
+        let mut preflight = NamespacePreflight::new();
         let mut archive = Archive::new(Cursor::new(&tar_bytes));
         let entries = archive.entries().map_err(|error| {
             DoxiteError::ArchiveInvalidity {
@@ -312,15 +356,36 @@ pub fn safe_extract_archive_bytes(
                     reason: format!("unreadable archive member: {error}"),
                 }
             })?;
-            validate_tar_member(&entry, label)?;
+            match validate_tar_member(&entry, label)? {
+                None => {},
+                Some(ValidatedMember::Directory(relative)) => {
+                    preflight
+                        .register(&relative, EntryKind::Directory)
+                        .map_err(|reason| DoxiteError::ArchiveInvalidity {
+                            target: relative,
+                            reason,
+                        })?;
+                },
+                Some(ValidatedMember::File(relative)) => {
+                    preflight.register(&relative, EntryKind::File).map_err(
+                        |reason| DoxiteError::ArchiveInvalidity {
+                            target: relative,
+                            reason,
+                        },
+                    )?;
+                },
+            }
         }
     }
 
-    // Pass 2: extract validated entries using safe component joins.
+    // Pass 2: materialize validated entries with exclusive directory and file
+    // creation guards so volume aliases can never silently merge or overwrite.
     fs::create_dir_all(destination).map_err(|source| DoxiteError::Io {
         path: destination.to_path_buf(),
         source,
     })?;
+    let mut writer =
+        ExclusiveTreeWriter::new(destination.to_path_buf(), &FsDirHostOps);
     let mut archive = Archive::new(Cursor::new(&tar_bytes));
     let entries =
         archive
@@ -338,37 +403,17 @@ pub fn safe_extract_archive_bytes(
         match validate_tar_member(&entry, label)? {
             None => {},
             Some(ValidatedMember::Directory(relative)) => {
-                let target = join_validated_relative(destination, &relative);
-                fs::create_dir_all(&target).map_err(|source| {
-                    DoxiteError::Io {
-                        path: target,
-                        source,
-                    }
-                })?;
+                writer.ensure_fresh_dir(&relative, true)?;
             },
             Some(ValidatedMember::File(relative)) => {
-                let target = join_validated_relative(destination, &relative);
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent).map_err(|source| {
-                        DoxiteError::Io {
-                            path: parent.to_path_buf(),
-                            source,
-                        }
-                    })?;
-                }
                 let mut content = Vec::new();
                 entry.read_to_end(&mut content).map_err(|error| {
                     DoxiteError::ArchiveInvalidity {
-                        target: relative,
+                        target: relative.clone(),
                         reason: format!("cannot read archive member: {error}"),
                     }
                 })?;
-                fs::write(&target, &content).map_err(|source| {
-                    DoxiteError::Io {
-                        path: target,
-                        source,
-                    }
-                })?;
+                writer.write_fresh_file(&relative, &content, true)?;
             },
         }
     }
@@ -395,6 +440,20 @@ pub fn pack_deterministic_archive(
     let mut entries: Vec<(String, PathBuf, bool)> = Vec::new();
     collect_directory_entries(source_dir, source_dir, &mut entries)?;
     entries.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut preflight = NamespacePreflight::new();
+    for (relative, _, is_dir) in &entries {
+        let kind = if *is_dir {
+            EntryKind::Directory
+        } else {
+            EntryKind::File
+        };
+        preflight.register(relative, kind).map_err(|reason| {
+            DoxiteError::ArchiveInvalidity {
+                target: relative.clone(),
+                reason,
+            }
+        })?;
+    }
 
     let mut tar_buffer = Vec::new();
     {
@@ -544,6 +603,12 @@ fn validate_tar_member<R: Read>(
     if cleaned.is_empty() || cleaned == "." {
         return Ok(None);
     }
+    validate_windows_safe_relative_path(&cleaned).map_err(|reason| {
+        DoxiteError::ArchiveInvalidity {
+            target: raw_name.to_string(),
+            reason,
+        }
+    })?;
     if entry_type.is_dir() {
         Ok(Some(ValidatedMember::Directory(cleaned)))
     } else {
@@ -557,16 +622,6 @@ fn normalize_relative_member(name: &str) -> String {
         current = rest.to_string();
     }
     current.trim_end_matches('/').to_string()
-}
-
-fn join_validated_relative(root: &Path, relative: &str) -> PathBuf {
-    let mut path = root.to_path_buf();
-    for segment in relative.split('/') {
-        if !segment.is_empty() && segment != "." {
-            path.push(segment);
-        }
-    }
-    path
 }
 
 fn collect_directory_entries(
@@ -594,7 +649,7 @@ fn collect_directory_entries(
                 path: path.clone(),
                 source,
             })?;
-        if meta.file_type().is_symlink() {
+        if is_symlink_or_reparse_link(&path, &meta) {
             return Err(DoxiteError::ArchiveInvalidity {
                 target: path.display().to_string(),
                 reason: "symlink rejected while packing archive".to_string(),

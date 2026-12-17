@@ -13,7 +13,6 @@
 use std::{
     fs,
     io::Write,
-    os::unix::fs::symlink,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -58,8 +57,16 @@ pub struct TransportContext {
     bound_url: String,
     common_dir: PathBuf,
     git_dir: PathBuf,
+    empty_config: PathBuf,
     global_config: PathBuf,
     _root: TempDir,
+}
+
+impl Drop for TransportContext {
+    fn drop(&mut self) {
+        let transport_lfs = self.git_dir.join("lfs");
+        remove_lfs_cache_link(&transport_lfs);
+    }
 }
 
 impl TransportContext {
@@ -113,7 +120,7 @@ impl TransportContext {
                 source,
             }
         })?;
-        symlink(&project_lfs, &transport_lfs).map_err(|source| {
+        link_lfs_cache_dir(&project_lfs, &transport_lfs).map_err(|source| {
             DoxiteError::Io {
                 path: transport_lfs,
                 source,
@@ -124,10 +131,11 @@ impl TransportContext {
     /// Executes `git` inside this isolated, rewrite-free transport context.
     ///
     /// Sets `GIT_DIR` to the private `transport.git`, `GIT_CONFIG_NOSYSTEM=1`,
-    /// `GIT_CONFIG_SYSTEM=/dev/null`, and `GIT_CONFIG_GLOBAL` to the frozen
-    /// non-routing config snapshot, while stripping all ambient `GIT_CONFIG*`
-    /// variables so neither `.git/config`, `~/.gitconfig`, `/etc/gitconfig`,
-    /// nor `GIT_CONFIG` can reinterpret `doxite-bound`.
+    /// `GIT_CONFIG_SYSTEM` to an owned 0-byte empty config file, and
+    /// `GIT_CONFIG_GLOBAL` to the frozen non-routing config snapshot, while
+    /// stripping all ambient `GIT_CONFIG*` variables so neither `.git/config`,
+    /// `~/.gitconfig`, `/etc/gitconfig`, nor `GIT_CONFIG` can reinterpret
+    /// `doxite-bound`.
     ///
     /// # Errors
     ///
@@ -144,7 +152,7 @@ impl TransportContext {
         strip_transport_env(&mut cmd);
         cmd.env("GIT_DIR", &self.git_dir);
         cmd.env("GIT_CONFIG_NOSYSTEM", "1");
-        cmd.env("GIT_CONFIG_SYSTEM", "/dev/null");
+        cmd.env("GIT_CONFIG_SYSTEM", &self.empty_config);
         cmd.env("GIT_CONFIG_GLOBAL", &self.global_config);
         for (k, v) in extra_env {
             cmd.env(k, v);
@@ -242,7 +250,13 @@ impl TransportContext {
             source,
         })?;
         let git_dir = root.path().join("transport.git");
+        let empty_config = root.path().join("empty.gitconfig");
         let global_config = root.path().join("transport.gitconfig");
+
+        fs::write(&empty_config, b"").map_err(|source| DoxiteError::Io {
+            path: empty_config.clone(),
+            source,
+        })?;
 
         let mut filtered_cfg = Vec::new();
         if let Some(lfsconfig_raw) = &lfs_cfg.lfsconfig_list_null {
@@ -274,8 +288,8 @@ impl TransportContext {
         strip_transport_env(&mut init_cmd);
         init_cmd
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null");
+            .env("GIT_CONFIG_SYSTEM", &empty_config)
+            .env("GIT_CONFIG_GLOBAL", &empty_config);
         let init_status = init_cmd.output().map_err(|err| {
             DoxiteError::GitCommandFailed {
                 command: "git init --bare".to_string(),
@@ -295,8 +309,7 @@ impl TransportContext {
 
         let alternates = git_dir.join("objects/info/alternates");
         let objects_dir = common_dir.join("objects");
-        let mut alt_bytes = objects_dir.into_os_string().into_encoded_bytes();
-        alt_bytes.push(b'\n');
+        let alt_bytes = format_alternates_entry(&objects_dir);
         fs::write(&alternates, alt_bytes).map_err(|source| {
             DoxiteError::Io {
                 path: alternates,
@@ -330,21 +343,68 @@ impl TransportContext {
         let project_lfs = common_dir.join("lfs");
         if project_lfs.is_dir() {
             let transport_lfs = git_dir.join("lfs");
-            symlink(&project_lfs, &transport_lfs).map_err(|source| {
-                DoxiteError::Io {
+            link_lfs_cache_dir(&project_lfs, &transport_lfs).map_err(
+                |source| DoxiteError::Io {
                     path: transport_lfs,
                     source,
-                }
-            })?;
+                },
+            )?;
         }
 
         Ok(Self {
             bound_url,
             common_dir,
             git_dir,
+            empty_config,
             global_config,
             _root: root,
         })
+    }
+}
+
+fn link_lfs_cache_dir(
+    project_lfs: &Path,
+    transport_lfs: &Path,
+) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(project_lfs, transport_lfs)
+    }
+    #[cfg(windows)]
+    {
+        junction::create(project_lfs, transport_lfs)
+    }
+}
+
+fn remove_lfs_cache_link(transport_lfs: &Path) {
+    if fs::symlink_metadata(transport_lfs).is_err() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        let _ = fs::remove_file(transport_lfs);
+    }
+    #[cfg(windows)]
+    {
+        // Removing a directory junction via `remove_dir` deletes only the
+        // junction entry itself without recursing into `<common_dir>/lfs`.
+        let _ = fs::remove_dir(transport_lfs);
+    }
+}
+
+fn format_alternates_entry(objects_dir: &Path) -> Vec<u8> {
+    #[cfg(windows)]
+    {
+        let normalized = objects_dir.to_string_lossy().replace('\\', "/");
+        let mut bytes = normalized.into_bytes();
+        bytes.push(b'\n');
+        bytes
+    }
+    #[cfg(not(windows))]
+    {
+        let mut bytes = objects_dir.as_os_str().as_encoded_bytes().to_vec();
+        bytes.push(b'\n');
+        bytes
     }
 }
 

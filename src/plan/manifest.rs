@@ -14,7 +14,13 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use crate::{
     archive::read_archive_member,
     error::{DoxiteError, DoxiteResult},
+    inventory::MUTABLE_TOP_LEVEL,
     locations::ProjectLocations,
+    namespace::{
+        EntryKind, ExactChildStatus, FsDirHostOps, NamespacePreflight,
+        ensure_exact_directory_with, inspect_exact_child_with,
+        is_symlink_or_reparse_link, remove_exact_directory_with,
+    },
     plan::commit::{copy_directory_tree, to_pretty_json_4},
     species::{
         SpeciesMap, SpeciesRole, SpeciesSpec, extract_species_coverage,
@@ -84,7 +90,7 @@ pub(crate) fn probe_species_source_dir(
                 });
             },
             Ok(meta) => {
-                if meta.file_type().is_symlink() {
+                if is_symlink_or_reparse_link(&current, &meta) {
                     return Err(DoxiteError::PublicationSourceInvalidity {
                         target: current.display().to_string(),
                         reason: "symlink rejected in species source path"
@@ -123,7 +129,7 @@ fn reject_symlinks_on_relative_file(
                 });
             },
             Ok(meta) => {
-                if meta.file_type().is_symlink() {
+                if is_symlink_or_reparse_link(&current, &meta) {
                     return Err(DoxiteError::PublicationSourceInvalidity {
                         target: current.display().to_string(),
                         reason: "symlink rejected in species artifact"
@@ -156,35 +162,364 @@ pub(crate) fn detect_available_species(
     Ok(found)
 }
 
-pub(crate) fn copy_species_into_staging(
+/// Single snapshot of an available species source captured once inside
+/// `.doxite.lock` and shared across manifest computation, preflight
+/// validation, and staging copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PlannedSpeciesInput {
+    pub(crate) id: String,
+    pub(crate) origin: PathBuf,
+    pub(crate) entries: Vec<(String, EntryKind)>,
+}
+
+/// Captures the single authoritative species input roster inside
+/// `.doxite.lock`, validating source containment and enumerating each source's
+/// exact relative entries once before manifest computation, preflight, and
+/// staging copy.
+pub(crate) fn collect_planned_species_roster(
     locations: &ProjectLocations,
-    staged_tree: &Path,
-    version: &str,
     species: &SpeciesMap,
-) -> DoxiteResult<Vec<String>> {
-    let version_dir = staged_tree.join(version);
-    fs::create_dir_all(&version_dir).map_err(|source| DoxiteError::Io {
-        path: version_dir.clone(),
-        source,
-    })?;
-    let mut copied = Vec::new();
+) -> DoxiteResult<Vec<PlannedSpeciesInput>> {
+    let mut roster = Vec::new();
     for (id, spec) in species {
         let Some(origin) = probe_species_source_dir(locations, spec)? else {
             continue;
         };
-        let destination = version_dir.join(id);
-        if destination.exists() {
-            fs::remove_dir_all(&destination).map_err(|source| {
-                DoxiteError::Io {
-                    path: destination.clone(),
-                    source,
+        let entries = collect_relative_tree_entries(&origin)?;
+        roster.push(PlannedSpeciesInput {
+            id: id.clone(),
+            origin,
+            entries,
+        });
+    }
+    Ok(roster)
+}
+
+/// Reports whether the rostered species will produce a coverage badge
+/// (`coverage.svg` and `<version>/coverage.svg`) when staged coverage succeeds.
+pub(crate) fn roster_expects_coverage_badge(
+    species: &SpeciesMap,
+    roster: &[PlannedSpeciesInput],
+) -> bool {
+    roster.iter().any(|item| {
+        species.get(&item.id).is_some_and(|spec| {
+            spec.role == SpeciesRole::Coverage
+                && spec.report.is_some()
+                && spec.report_format.is_some()
+        })
+    })
+}
+
+/// Validates the complete intended staged destination namespace in memory
+/// BEFORE any colliding create, copy, or delete runs on `staged_tree`.
+///
+/// Consumes the single pre-captured `roster` so preflight, manifest, and copy
+/// agree on the exact same species set and relative entries. Excludes strictly
+/// the actual planned exact-spelling replacements:
+/// - exact `<version>/<species_id>` subtrees for species in `roster`
+///   (never the entire `<version>` subtree, so surviving sibling entries under
+///   `<version>` remain checked),
+/// - exact managed track `<alias>` directories being refreshed,
+/// - top-level mutable outputs (`MUTABLE_TOP_LEVEL`), and
+/// - `<version>/coverage.svg` when `has_coverage_badge` is true.
+pub(crate) fn preflight_staged_assembly(
+    staged_tree: &Path,
+    version: &str,
+    roster: &[PlannedSpeciesInput],
+    track_versions: &IndexMap<String, String>,
+    has_coverage_badge: bool,
+) -> DoxiteResult<()> {
+    let replaced_species: BTreeSet<&str> =
+        roster.iter().map(|item| item.id.as_str()).collect();
+    let mut replaced_aliases: BTreeSet<String> = BTreeSet::new();
+    let mut alias_pairs: Vec<(String, String)> = Vec::new();
+    for (alias, selected_version) in track_versions {
+        let canonical = validate_alias(alias)?;
+        if canonical != *selected_version {
+            replaced_aliases.insert(canonical.clone());
+            alias_pairs.push((canonical, selected_version.clone()));
+        }
+    }
+
+    let retained = collect_relative_tree_entries(staged_tree)?;
+
+    let version_prefix = format!("{version}/");
+    let version_coverage = format!("{version}/coverage.svg");
+    let mut preflight = NamespacePreflight::new();
+
+    for (rel, kind) in &retained {
+        if is_exact_planned_replacement(
+            rel,
+            &version_prefix,
+            &version_coverage,
+            &replaced_species,
+            &replaced_aliases,
+            has_coverage_badge,
+        ) {
+            continue;
+        }
+        preflight.register(rel, *kind).map_err(|reason| {
+            DoxiteError::PublicationSourceInvalidity {
+                target: rel.clone(),
+                reason,
+            }
+        })?;
+    }
+
+    preflight
+        .register(version, EntryKind::Directory)
+        .map_err(|reason| DoxiteError::PublicationSourceInvalidity {
+            target: version.to_string(),
+            reason,
+        })?;
+    for item in roster {
+        let sp_root = format!("{version}/{}", item.id);
+        preflight.register(&sp_root, EntryKind::Directory).map_err(
+            |reason| DoxiteError::PublicationSourceInvalidity {
+                target: sp_root.clone(),
+                reason,
+            },
+        )?;
+        for (entry_rel, kind) in &item.entries {
+            let full_rel = format!("{sp_root}/{entry_rel}");
+            preflight.register(&full_rel, *kind).map_err(|reason| {
+                DoxiteError::PublicationSourceInvalidity {
+                    target: full_rel,
+                    reason,
                 }
             })?;
         }
-        copy_directory_tree(&origin, &destination)?;
-        copied.push(id.clone());
     }
-    Ok(copied)
+
+    for top_file in [
+        "versions.json",
+        "index.html",
+        "provenance.json",
+        ".nojekyll",
+    ] {
+        preflight
+            .register(top_file, EntryKind::File)
+            .map_err(|reason| DoxiteError::PublicationSourceInvalidity {
+                target: top_file.to_string(),
+                reason,
+            })?;
+    }
+    if has_coverage_badge {
+        preflight
+            .register("coverage.svg", EntryKind::File)
+            .map_err(|reason| DoxiteError::PublicationSourceInvalidity {
+                target: "coverage.svg".to_string(),
+                reason,
+            })?;
+        preflight
+            .register(&version_coverage, EntryKind::File)
+            .map_err(|reason| DoxiteError::PublicationSourceInvalidity {
+                target: version_coverage.clone(),
+                reason,
+            })?;
+    }
+
+    for (canonical_alias, selected_version) in &alias_pairs {
+        preflight
+            .register(canonical_alias, EntryKind::Directory)
+            .map_err(|reason| DoxiteError::PublicationSourceInvalidity {
+                target: canonical_alias.clone(),
+                reason,
+            })?;
+        let sel_prefix = format!("{selected_version}/");
+        for (rel, kind) in &retained {
+            let Some(sub_rel) = rel.strip_prefix(&sel_prefix) else {
+                continue;
+            };
+            if selected_version == version
+                && is_replaced_species_subpath(sub_rel, &replaced_species)
+            {
+                continue;
+            }
+            let alias_rel = format!("{canonical_alias}/{sub_rel}");
+            preflight.register(&alias_rel, *kind).map_err(|reason| {
+                DoxiteError::PublicationSourceInvalidity {
+                    target: alias_rel,
+                    reason,
+                }
+            })?;
+        }
+        if selected_version == version {
+            for item in roster {
+                let alias_sp = format!("{canonical_alias}/{}", item.id);
+                preflight
+                    .register(&alias_sp, EntryKind::Directory)
+                    .map_err(|reason| {
+                        DoxiteError::PublicationSourceInvalidity {
+                            target: alias_sp.clone(),
+                            reason,
+                        }
+                    })?;
+                for (entry_rel, kind) in &item.entries {
+                    let alias_rel = format!("{alias_sp}/{entry_rel}");
+                    preflight.register(&alias_rel, *kind).map_err(
+                        |reason| DoxiteError::PublicationSourceInvalidity {
+                            target: alias_rel,
+                            reason,
+                        },
+                    )?;
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn is_exact_planned_replacement(
+    rel: &str,
+    version_prefix: &str,
+    version_coverage: &str,
+    replaced_species: &BTreeSet<&str>,
+    replaced_aliases: &BTreeSet<String>,
+    has_coverage_badge: bool,
+) -> bool {
+    if !rel.contains('/') && MUTABLE_TOP_LEVEL.contains(&rel) {
+        return true;
+    }
+    if has_coverage_badge && rel == version_coverage {
+        return true;
+    }
+    let head = rel.split('/').next().unwrap_or(rel);
+    if replaced_aliases.contains(head) {
+        return true;
+    }
+    if let Some(sub_rel) = rel.strip_prefix(version_prefix)
+        && is_replaced_species_subpath(sub_rel, replaced_species)
+    {
+        return true;
+    }
+    false
+}
+
+fn is_replaced_species_subpath(
+    sub_rel: &str,
+    replaced_species: &BTreeSet<&str>,
+) -> bool {
+    let sp = sub_rel.split('/').next().unwrap_or(sub_rel);
+    replaced_species.contains(sp)
+}
+
+fn collect_relative_tree_entries(
+    root: &Path,
+) -> DoxiteResult<Vec<(String, EntryKind)>> {
+    let mut entries = Vec::new();
+    collect_relative_tree_entries_inner(root, "", &mut entries)?;
+    Ok(entries)
+}
+
+fn collect_relative_tree_entries_inner(
+    dir: &Path,
+    rel_prefix: &str,
+    out: &mut Vec<(String, EntryKind)>,
+) -> DoxiteResult<()> {
+    let mut children: Vec<PathBuf> = Vec::new();
+    for entry in fs::read_dir(dir).map_err(|source| DoxiteError::Io {
+        path: dir.to_path_buf(),
+        source,
+    })? {
+        let entry = entry.map_err(|source| DoxiteError::Io {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+        children.push(entry.path());
+    }
+    children.sort();
+    for child in children {
+        let Some(name_str) = child.file_name().and_then(|n| n.to_str()) else {
+            return Err(DoxiteError::PublicationSourceInvalidity {
+                target: child.display().to_string(),
+                reason: "non-UTF-8 entry name rejected".to_string(),
+            });
+        };
+        let rel = if rel_prefix.is_empty() {
+            name_str.to_string()
+        } else {
+            format!("{rel_prefix}/{name_str}")
+        };
+        let meta = fs::symlink_metadata(&child).map_err(|source| {
+            DoxiteError::Io {
+                path: child.clone(),
+                source,
+            }
+        })?;
+        if is_symlink_or_reparse_link(&child, &meta) {
+            return Err(DoxiteError::PublicationSourceInvalidity {
+                target: child.display().to_string(),
+                reason: "symlink rejected".to_string(),
+            });
+        }
+        if meta.is_dir() {
+            out.push((rel.clone(), EntryKind::Directory));
+            collect_relative_tree_entries_inner(&child, &rel, out)?;
+        } else if meta.is_file() {
+            out.push((rel, EntryKind::File));
+        } else {
+            return Err(DoxiteError::PublicationSourceInvalidity {
+                target: child.display().to_string(),
+                reason: "non-regular file rejected".to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Copies strictly the pre-validated `roster` into `staged_tree/<version>/`,
+/// refusing with [`DoxiteError::BaselineDrift`] if any rostered source
+/// disappears or its relative entries change between preflight and copy.
+pub(crate) fn copy_planned_species_into_staging(
+    locations: &ProjectLocations,
+    staged_tree: &Path,
+    version: &str,
+    species: &SpeciesMap,
+    roster: &[PlannedSpeciesInput],
+) -> DoxiteResult<()> {
+    let version_dir =
+        ensure_exact_directory_with(&FsDirHostOps, staged_tree, version)?;
+    for item in roster {
+        let Some(spec) = species.get(&item.id) else {
+            return Err(DoxiteError::BaselineDrift {
+                target: item.id.clone(),
+                reason: "planned species missing from configuration"
+                    .to_string(),
+            });
+        };
+        let Some(origin) = probe_species_source_dir(locations, spec)? else {
+            return Err(DoxiteError::BaselineDrift {
+                target: item.id.clone(),
+                reason: "planned species source disappeared before staging \
+                         copy"
+                    .to_string(),
+            });
+        };
+        if origin != item.origin {
+            return Err(DoxiteError::BaselineDrift {
+                target: item.id.clone(),
+                reason: "planned species source path changed before staging \
+                         copy"
+                    .to_string(),
+            });
+        }
+        remove_exact_directory_with(&FsDirHostOps, &version_dir, &item.id)?;
+        let destination = version_dir.join(&item.id);
+        copy_directory_tree(&origin, &destination)?;
+        let actual_entries = collect_relative_tree_entries(&destination)?;
+        if actual_entries != item.entries {
+            return Err(DoxiteError::BaselineDrift {
+                target: item.id.clone(),
+                reason:
+                    "species source entries changed between preflight and \
+                         staging copy"
+                        .to_string(),
+            });
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn extract_first_coverage(
@@ -290,16 +625,27 @@ pub(crate) fn promote_track_aliases(
         if canonical == *selected_version {
             continue;
         }
+        remove_exact_directory_with(&FsDirHostOps, staged_tree, &canonical)?;
         let src = staged_tree.join(selected_version);
         let dst = staged_tree.join(&canonical);
-        if dst.exists() {
-            fs::remove_dir_all(&dst).map_err(|source| DoxiteError::Io {
-                path: dst.clone(),
-                source,
-            })?;
-        }
-        if src.is_dir() {
-            copy_directory_tree(&src, &dst)?;
+        match inspect_exact_child_with(
+            &FsDirHostOps,
+            staged_tree,
+            selected_version,
+        )? {
+            ExactChildStatus::ExactMatch if src.is_dir() => {
+                copy_directory_tree(&src, &dst)?;
+            },
+            ExactChildStatus::Aliased => {
+                return Err(DoxiteError::PublicationSourceInvalidity {
+                    target: selected_version.clone(),
+                    reason: format!(
+                        "unexpected host directory alias for selected version \
+                         '{selected_version}' rejected"
+                    ),
+                });
+            },
+            _ => {},
         }
     }
     Ok(())

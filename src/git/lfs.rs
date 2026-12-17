@@ -272,10 +272,23 @@ fn check_filter_attr_at_source(
     source_sha: &str,
     disable_global_attributes: bool,
 ) -> DoxiteResult<String> {
+    let _empty_attr_dir;
+    let empty_attr_override;
     let mut args = Vec::new();
     if disable_global_attributes {
+        let dir = TempDir::new().map_err(|source| DoxiteError::Io {
+            path: project.to_path_buf(),
+            source,
+        })?;
+        let empty_file = dir.path().join("empty.gitattributes");
+        fs::write(&empty_file, b"").map_err(|source| DoxiteError::Io {
+            path: empty_file.clone(),
+            source,
+        })?;
+        empty_attr_override = format_attributes_file_override(&empty_file);
+        _empty_attr_dir = Some(dir);
         args.push("-c");
-        args.push("core.attributesFile=/dev/null");
+        args.push(empty_attr_override.as_str());
     }
     args.extend_from_slice(&[
         "check-attr",
@@ -311,6 +324,12 @@ fn evaluate_in_tree_filter_attr(
             stderr: init.stderr,
         });
     }
+    let empty_attrs = scratch.path().join(".git").join("doxite-empty-attrs");
+    fs::write(&empty_attrs, b"").map_err(|source| DoxiteError::Io {
+        path: empty_attrs.clone(),
+        source,
+    })?;
+    let empty_override = format_attributes_file_override(&empty_attrs);
     for (rel_path, content) in ancestor_contents {
         let dest = scratch.path().join(rel_path);
         if let Some(parent) = dest.parent() {
@@ -326,7 +345,7 @@ fn evaluate_in_tree_filter_attr(
         scratch.path(),
         &[
             "-c",
-            "core.attributesFile=/dev/null",
+            empty_override.as_str(),
             "check-attr",
             "filter",
             "--",
@@ -343,6 +362,13 @@ fn evaluate_in_tree_filter_attr(
         });
     }
     Ok(parse_check_attr_value(&out.stdout_trimmed()))
+}
+
+fn format_attributes_file_override(path: &Path) -> String {
+    let rendered = path.to_string_lossy();
+    #[cfg(windows)]
+    let rendered = rendered.replace('\\', "/");
+    format!("core.attributesFile={rendered}")
 }
 
 fn parse_check_attr_value(line: &str) -> String {

@@ -579,10 +579,13 @@ fn canonicalize_directory(path: &Path) -> DoxiteResult<PathBuf> {
             reason: "path is not a directory".to_string(),
         });
     }
-    fs::canonicalize(path).map_err(|error| DoxiteError::DiscoveryFailure {
-        target: path.display().to_string(),
-        reason: format!("cannot canonicalize directory: {error}"),
-    })
+    let canonical = fs::canonicalize(path).map_err(|error| {
+        DoxiteError::DiscoveryFailure {
+            target: path.display().to_string(),
+            reason: format!("cannot canonicalize directory: {error}"),
+        }
+    })?;
+    Ok(crate::namespace::normalize_canonical_path(canonical))
 }
 
 fn validate_explicit_config_file(path: &Path) -> DoxiteResult<()> {

@@ -15,20 +15,26 @@ use indexmap::IndexMap;
 use self::{
     commit::{
         APPLY_STAGING_ARCHIVE_PREFIX, APPLY_STAGING_DIR_PREFIX,
-        ApplyTempGuard, execute_local_checkpoint_commit,
-        sweep_orphaned_apply_temporaries, to_pretty_json_4,
+        ApplyTempGuard, check_live_archive_commit_eligibility,
+        execute_local_checkpoint_commit, sweep_orphaned_apply_temporaries,
+        to_pretty_json_4,
     },
     manifest::{
         build_render_context_for_plan, build_render_context_from_tree,
-        compute_versions_manifest, copy_species_into_staging,
-        detect_available_species, extract_first_coverage,
-        extract_staged_coverage, promote_track_aliases,
+        collect_planned_species_roster, compute_versions_manifest,
+        copy_planned_species_into_staging, detect_available_species,
+        extract_first_coverage, extract_staged_coverage,
+        preflight_staged_assembly, promote_track_aliases,
         read_versions_from_archive, read_versions_from_dir,
-        write_provenance_json,
+        roster_expects_coverage_badge, write_provenance_json,
     },
 };
 pub use self::{
-    commit::{FsLocalCommitter, LocalCommitter},
+    commit::{
+        CheckpointClearanceAction, CheckpointMetadata, FsLocalCommitter,
+        LocalCommitter, compute_windows_readonly_attributes,
+        decide_checkpoint_clearance,
+    },
     manifest::{ProvenanceRecord, VersionsManifest},
 };
 use crate::{
@@ -50,6 +56,7 @@ use crate::{
         ConfigSource, DiscoveryOverrides, ProjectLocations,
         discover_configuration, discover_template_layers,
     },
+    namespace::is_symlink_or_reparse_point,
     templates::TemplateEngine,
     tracks::{
         SiteConfiguration, TrackMap, reject_ambiguous_known_tags,
@@ -437,6 +444,7 @@ pub fn apply_update_with(
 
     sweep_orphaned_apply_temporaries(&plan.locations)?;
     revalidate_bound_baselines(&plan)?;
+    check_live_archive_commit_eligibility(&plan.locations.archive)?;
 
     let nonce = generate_nonce();
     let staged_tree = plan
@@ -459,18 +467,17 @@ pub fn apply_update_with(
     let expected_remote_sha =
         extract_baseline_into_staging(&plan, &staged_tree)?;
 
-    let available_species = copy_species_into_staging(
+    let roster = collect_planned_species_roster(
         &plan.locations,
-        &staged_tree,
-        &plan.request.version,
         &plan.configuration.species,
     )?;
-
+    let roster_ids: Vec<String> =
+        roster.iter().map(|item| item.id.clone()).collect();
     let prior_staged_manifest = read_versions_from_dir(&staged_tree)?;
     let manifest = compute_versions_manifest(
         prior_staged_manifest,
         &plan.request.version,
-        available_species.clone(),
+        roster_ids.clone(),
         &plan.configuration,
     )?;
     let known_tags: Vec<String> = manifest.versions.keys().cloned().collect();
@@ -484,14 +491,39 @@ pub fn apply_update_with(
         &manifest.track_versions,
         &plan.request.version,
     )?;
+    let planned_coverage_badge =
+        roster_expects_coverage_badge(&plan.configuration.species, &roster);
+    preflight_staged_assembly(
+        &staged_tree,
+        &plan.request.version,
+        &roster,
+        &manifest.track_versions,
+        planned_coverage_badge,
+    )?;
+
+    copy_planned_species_into_staging(
+        &plan.locations,
+        &staged_tree,
+        &plan.request.version,
+        &plan.configuration.species,
+        &roster,
+    )?;
     promote_track_aliases(&staged_tree, &manifest.track_versions)?;
 
     let coverage_pct = extract_staged_coverage(
         &staged_tree,
         &plan.request.version,
         &plan.configuration.species,
-        &available_species,
+        &roster_ids,
     )?;
+    if coverage_pct.is_some() != planned_coverage_badge {
+        return Err(DoxiteError::BaselineDrift {
+            target: "coverage.svg".to_string(),
+            reason: "staged coverage badge decision diverged from preflight \
+                     namespace plan"
+                .to_string(),
+        });
+    }
     write_staged_outputs(&plan, &staged_tree, &manifest, coverage_pct)?;
 
     validate_publication_tree(
@@ -516,6 +548,7 @@ pub fn apply_update_with(
     )?;
 
     let pushed_commit = if plan.request.production {
+        check_live_archive_commit_eligibility(&plan.locations.archive)?;
         let transport = plan
             .fetched
             .as_ref()
@@ -793,6 +826,12 @@ fn probe_live_archive_state(archive: &Path) -> DoxiteResult<Option<String>> {
                             .to_string(),
                     });
                 }
+            } else if is_symlink_or_reparse_point(&meta) {
+                return Err(DoxiteError::ArchiveInvalidity {
+                    target: archive.display().to_string(),
+                    reason: "reparse point rejected at live archive"
+                        .to_string(),
+                });
             } else if !meta.is_file() {
                 return Err(DoxiteError::ArchiveInvalidity {
                     target: archive.display().to_string(),

@@ -5,7 +5,10 @@ use std::{cmp::Ordering, str::FromStr};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
-use crate::error::{DoxiteError, DoxiteResult};
+use crate::{
+    error::{DoxiteError, DoxiteResult},
+    namespace::validate_windows_safe_segment,
+};
 
 /// Explicit per-project version comparison scheme.
 #[derive(
@@ -158,6 +161,12 @@ pub fn validate_version_label(
             reason: "traversal rejected".to_string(),
         });
     }
+    validate_windows_safe_segment(version).map_err(|reason| {
+        DoxiteError::InvalidVersion {
+            version: version.to_string(),
+            reason,
+        }
+    })?;
     parse_package_version(version, scheme).ok_or_else(|| {
         DoxiteError::InvalidVersion {
             version: version.to_string(),

@@ -13,6 +13,10 @@ use indexmap::IndexMap;
 use crate::{
     archive::sha256_file,
     error::{DoxiteError, DoxiteResult},
+    namespace::{
+        is_symlink_or_reparse_link, join_validated_relative,
+        validate_windows_safe_relative_path,
+    },
     tracks::TrackMap,
 };
 
@@ -106,9 +110,15 @@ pub fn verify_retained_history(
                 continue;
             }
         }
-        let candidate = join_relative_path(website_dir, relative);
+        let candidate = join_validated_relative(website_dir, relative)
+            .map_err(|reason| DoxiteError::PublicationSourceInvalidity {
+                target: relative.clone(),
+                reason,
+            })?;
         let meta = fs::symlink_metadata(&candidate).ok();
-        if !meta.as_ref().is_some_and(|m| m.is_file()) {
+        if !meta.as_ref().is_some_and(|m| {
+            !is_symlink_or_reparse_link(&candidate, m) && m.is_file()
+        }) {
             return Err(DoxiteError::PublicationSourceInvalidity {
                 target: relative.clone(),
                 reason: "history lost".to_string(),
@@ -153,7 +163,7 @@ pub fn reject_symlinks_in_tree(root: &Path) -> DoxiteResult<()> {
                     source,
                 }
             })?;
-            if meta.file_type().is_symlink() {
+            if is_symlink_or_reparse_link(&path, &meta) {
                 return Err(DoxiteError::PublicationSourceInvalidity {
                     target: path.display().to_string(),
                     reason: "symlink rejected".to_string(),
@@ -395,15 +405,16 @@ fn validate_inventory_path(root: &Path, entry: &str) -> DoxiteResult<PathBuf> {
             reason: "traversal rejected".to_string(),
         });
     }
-    Ok(join_relative_path(root, &normalized))
-}
-
-fn join_relative_path(root: &Path, relative: &str) -> PathBuf {
-    let mut path = root.to_path_buf();
-    for segment in relative.split('/') {
-        if !segment.is_empty() && segment != "." {
-            path.push(segment);
+    validate_windows_safe_relative_path(&normalized).map_err(|reason| {
+        DoxiteError::PublicationSourceInvalidity {
+            target: entry.to_string(),
+            reason,
         }
-    }
-    path
+    })?;
+    join_validated_relative(root, &normalized).map_err(|reason| {
+        DoxiteError::PublicationSourceInvalidity {
+            target: entry.to_string(),
+            reason,
+        }
+    })
 }

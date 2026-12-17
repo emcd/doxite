@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     error::{DoxiteError, DoxiteResult},
     glob::fnmatchcase,
+    namespace::is_reserved_dos_device_name,
     species::{SpeciesMap, default_species, parse_species_table},
     version::{VersionScheme, parse_package_version},
 };
@@ -286,6 +287,14 @@ pub fn validate_alias(alias: &str) -> DoxiteResult<String> {
         return Err(DoxiteError::TrackConfigurationInvalidity {
             target: alias.to_string(),
             reason: "must be kebab-case".to_string(),
+        });
+    }
+    if is_reserved_dos_device_name(normalized) {
+        return Err(DoxiteError::TrackConfigurationInvalidity {
+            target: alias.to_string(),
+            reason: format!(
+                "reserved Windows device name '{normalized}' rejected"
+            ),
         });
     }
     Ok(normalized.to_string())

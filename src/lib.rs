@@ -8,6 +8,7 @@ pub mod git;
 pub mod glob;
 pub mod inventory;
 pub mod locations;
+pub mod namespace;
 pub mod plan;
 pub mod species;
 pub mod templates;
@@ -48,10 +49,22 @@ pub use locations::{
     discover_configuration, discover_project_anchor, discover_template_layers,
     probe_template_file,
 };
+pub use namespace::{
+    DirHostOps, EntryKind, ExactChildStatus, ExclusiveTreeWriter,
+    FILE_ATTRIBUTE_REPARSE_POINT, FsDirHostOps, HostMeta, NamespacePreflight,
+    ensure_exact_directory_with, inspect_exact_child_with,
+    is_reserved_dos_device_name, is_symlink_or_reparse_link,
+    is_symlink_or_reparse_point, is_windows_reparse_attribute,
+    join_validated_relative, normalize_canonical_path,
+    normalize_windows_verbatim_path, remove_exact_directory_with,
+    validate_windows_safe_relative_path, validate_windows_safe_segment,
+};
 pub use plan::{
-    BoundConfigSelection, FsLocalCommitter, LocalCommitter, ProvenanceRecord,
-    PublicationPlan, SurveyReport, SurveyRequest, UpdateOutcome,
-    UpdateRequest, VersionsManifest, apply_update, apply_update_with,
+    BoundConfigSelection, CheckpointClearanceAction, CheckpointMetadata,
+    FsLocalCommitter, LocalCommitter, ProvenanceRecord, PublicationPlan,
+    SurveyReport, SurveyRequest, UpdateOutcome, UpdateRequest,
+    VersionsManifest, apply_update, apply_update_with,
+    compute_windows_readonly_attributes, decide_checkpoint_clearance,
     plan_update, survey, update,
 };
 pub use species::{
