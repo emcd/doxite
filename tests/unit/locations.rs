@@ -1,13 +1,58 @@
 //! Unit tests for `doxite::locations` discovery and fail-closed policies.
 
-use std::{fs, os::unix::fs::symlink, path::Path, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use doxite::{
     ConfigSource, DiscoveryOverrides, DoxiteError, TemplateLayers,
     canonical_config_write_path, discover_configuration,
-    discover_project_anchor, discover_template_layers, probe_template_file,
+    discover_project_anchor, discover_template_layers,
+    normalize_canonical_path, probe_template_file,
 };
 use tempfile::TempDir;
+
+fn join_segments(root: &Path, segments: &[&str]) -> PathBuf {
+    let mut path = root.to_path_buf();
+    for segment in segments {
+        path.push(segment);
+    }
+    path
+}
+
+fn create_file_symlink(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).expect("create file symlink");
+        true
+    }
+    #[cfg(windows)]
+    {
+        match std::os::windows::fs::symlink_file(target, link) {
+            Ok(()) => true,
+            Err(err) if err.raw_os_error() == Some(1314) => false,
+            Err(err) => panic!("create file symlink failed: {err}"),
+        }
+    }
+}
+
+fn create_dir_symlink(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).expect("create dir symlink");
+        true
+    }
+    #[cfg(windows)]
+    {
+        match std::os::windows::fs::symlink_dir(target, link) {
+            Ok(()) => true,
+            Err(err) if err.raw_os_error() == Some(1314) => false,
+            Err(err) => panic!("create dir symlink failed: {err}"),
+        }
+    }
+}
 
 fn run_git(cwd: &Path, args: &[&str]) {
     let output = Command::new("git")
@@ -46,7 +91,10 @@ fn discovers_git_root_from_nested_subdirectory() {
 
     let discovered =
         discover_project_anchor(None, Some(&nested)).expect("discover");
-    assert_eq!(discovered, fs::canonicalize(&repo).expect("canonical"));
+    assert_eq!(
+        discovered,
+        normalize_canonical_path(fs::canonicalize(&repo).expect("canonical"))
+    );
 }
 
 #[test]
@@ -57,7 +105,12 @@ fn falls_back_to_cwd_only_on_confirmed_git_absence() {
 
     let discovered =
         discover_project_anchor(None, Some(&non_repo)).expect("fallback");
-    assert_eq!(discovered, fs::canonicalize(&non_repo).expect("canonical"));
+    assert_eq!(
+        discovered,
+        normalize_canonical_path(
+            fs::canonicalize(&non_repo).expect("canonical")
+        )
+    );
 }
 
 #[test]
@@ -114,9 +167,14 @@ fn config_precedence_reads_legacy_website_toml_when_canonical_absent() {
 fn canonical_general_toml_wins_over_legacy_and_warns_with_both_paths() {
     let temp = TempDir::new().expect("tempdir");
     let project = temp.path().join("project");
-    let canonical =
-        project.join(".auxiliary/configuration/doxite/general.toml");
-    let legacy = project.join(".auxiliary/configuration/website.toml");
+    let canonical = join_segments(
+        &project,
+        &[".auxiliary", "configuration", "doxite", "general.toml"],
+    );
+    let legacy = join_segments(
+        &project,
+        &[".auxiliary", "configuration", "website.toml"],
+    );
     fs::create_dir_all(canonical.parent().expect("parent")).expect("mkdir");
     fs::write(&canonical, "[tracks]\n").expect("write canonical");
     fs::write(&legacy, "[tracks]\n").expect("write legacy");
@@ -148,13 +206,19 @@ fn canonical_general_toml_wins_over_legacy_and_warns_with_both_paths() {
 fn canonical_general_toml_wins_even_if_ignored_legacy_is_broken_symlink() {
     let temp = TempDir::new().expect("tempdir");
     let project = temp.path().join("project");
-    let canonical =
-        project.join(".auxiliary/configuration/doxite/general.toml");
-    let legacy = project.join(".auxiliary/configuration/website.toml");
+    let canonical = join_segments(
+        &project,
+        &[".auxiliary", "configuration", "doxite", "general.toml"],
+    );
+    let legacy = join_segments(
+        &project,
+        &[".auxiliary", "configuration", "website.toml"],
+    );
     fs::create_dir_all(canonical.parent().expect("parent")).expect("mkdir");
     fs::write(&canonical, "[tracks]\n").expect("write canonical");
-    symlink(project.join("does-not-exist.toml"), &legacy)
-        .expect("create dangling legacy symlink");
+    if !create_file_symlink(&project.join("does-not-exist.toml"), &legacy) {
+        return;
+    }
     let overrides = empty_overrides(&temp);
 
     let source =
@@ -172,12 +236,18 @@ fn canonical_general_toml_wins_even_if_ignored_legacy_is_broken_symlink() {
 fn broken_canonical_general_toml_fails_closed_without_legacy_fallback() {
     let temp = TempDir::new().expect("tempdir");
     let project = temp.path().join("project");
-    let canonical =
-        project.join(".auxiliary/configuration/doxite/general.toml");
-    let legacy = project.join(".auxiliary/configuration/website.toml");
+    let canonical = join_segments(
+        &project,
+        &[".auxiliary", "configuration", "doxite", "general.toml"],
+    );
+    let legacy = join_segments(
+        &project,
+        &[".auxiliary", "configuration", "website.toml"],
+    );
     fs::create_dir_all(canonical.parent().expect("parent")).expect("mkdir");
-    symlink(project.join("missing.toml"), &canonical)
-        .expect("create dangling canonical symlink");
+    if !create_file_symlink(&project.join("missing.toml"), &canonical) {
+        return;
+    }
     fs::write(&legacy, "[tracks]\n").expect("write valid legacy");
     let overrides = empty_overrides(&temp);
 
@@ -193,10 +263,14 @@ fn broken_canonical_general_toml_fails_closed_without_legacy_fallback() {
 fn broken_doxite_parent_symlink_fails_closed_without_legacy_fallback() {
     let temp = TempDir::new().expect("tempdir");
     let project = temp.path().join("project");
-    let config_dir = project.join(".auxiliary/configuration");
+    let config_dir = join_segments(&project, &[".auxiliary", "configuration"]);
     fs::create_dir_all(&config_dir).expect("mkdir");
-    symlink(project.join("missing-dir"), config_dir.join("doxite"))
-        .expect("dangling doxite dir symlink");
+    if !create_dir_symlink(
+        &project.join("missing-dir"),
+        &config_dir.join("doxite"),
+    ) {
+        return;
+    }
     fs::write(config_dir.join("website.toml"), "[tracks]\n")
         .expect("write valid legacy");
     let overrides = empty_overrides(&temp);
@@ -213,10 +287,14 @@ fn broken_doxite_parent_symlink_fails_closed_without_legacy_fallback() {
 fn broken_legacy_website_toml_fails_closed_without_user_fallback() {
     let temp = TempDir::new().expect("tempdir");
     let project = temp.path().join("project");
-    let legacy = project.join(".auxiliary/configuration/website.toml");
+    let legacy = join_segments(
+        &project,
+        &[".auxiliary", "configuration", "website.toml"],
+    );
     fs::create_dir_all(legacy.parent().expect("parent")).expect("mkdir");
-    symlink(project.join("missing.toml"), &legacy)
-        .expect("dangling legacy symlink");
+    if !create_file_symlink(&project.join("missing.toml"), &legacy) {
+        return;
+    }
 
     let overrides = empty_overrides(&temp);
     let user_cfg = overrides
@@ -239,11 +317,14 @@ fn broken_legacy_website_toml_fails_closed_without_user_fallback() {
 fn explicit_configuration_short_circuits_broken_project_configs() {
     let temp = TempDir::new().expect("tempdir");
     let project = temp.path().join("project");
-    let canonical =
-        project.join(".auxiliary/configuration/doxite/general.toml");
+    let canonical = join_segments(
+        &project,
+        &[".auxiliary", "configuration", "doxite", "general.toml"],
+    );
     fs::create_dir_all(canonical.parent().expect("parent")).expect("mkdir");
-    symlink(project.join("missing.toml"), &canonical)
-        .expect("dangling canonical");
+    if !create_file_symlink(&project.join("missing.toml"), &canonical) {
+        fs::create_dir_all(&canonical).expect("mkdir non-regular canonical");
+    }
 
     let explicit = temp.path().join("explicit.toml");
     fs::write(&explicit, "[tracks]\n").expect("write explicit");
@@ -277,10 +358,11 @@ fn user_platform_config_loads_when_project_configs_absent_and_fails_on_broken()
     ));
 
     fs::remove_file(&user_cfg).expect("remove");
-    symlink(temp.path().join("nowhere.toml"), &user_cfg)
-        .expect("dangling user config");
+    if !create_file_symlink(&temp.path().join("nowhere.toml"), &user_cfg) {
+        fs::create_dir_all(&user_cfg).expect("mkdir non-regular user cfg");
+    }
     let err = discover_configuration(&project, None, &overrides)
-        .expect_err("dangling user config must fail closed");
+        .expect_err("broken user config must fail closed");
     assert!(matches!(
         err,
         DoxiteError::TrackConfigurationInvalidity { .. }
@@ -291,7 +373,10 @@ fn user_platform_config_loads_when_project_configs_absent_and_fails_on_broken()
 fn template_layers_order_project_then_user_and_fail_on_dangling_entries() {
     let temp = TempDir::new().expect("tempdir");
     let project = temp.path().join("project");
-    let proj_tpl = project.join(".auxiliary/data/doxite/templates");
+    let proj_tpl = join_segments(
+        &project,
+        &[".auxiliary", "data", "doxite", "templates"],
+    );
     fs::create_dir_all(&proj_tpl).expect("mkdir");
     let overrides = empty_overrides(&temp);
     let user_tpl = overrides
@@ -309,16 +394,18 @@ fn template_layers_order_project_then_user_and_fail_on_dangling_entries() {
     );
 
     let broken_file = proj_tpl.join("website.html.jinja");
-    symlink(temp.path().join("missing.jinja"), &broken_file)
-        .expect("dangling template symlink");
+    if !create_file_symlink(&temp.path().join("missing.jinja"), &broken_file) {
+        fs::create_dir_all(&broken_file).expect("mkdir non-regular tpl");
+    }
     let err = probe_template_file(&proj_tpl, "website.html.jinja")
-        .expect_err("dangling template file must fail closed");
+        .expect_err("broken template file must fail closed");
     assert!(matches!(err, DoxiteError::TemplateDiscovery { .. }));
 
     fs::remove_dir_all(&proj_tpl).expect("rm dir");
-    symlink(temp.path().join("missing-dir"), &proj_tpl)
-        .expect("dangling layer dir");
+    if !create_dir_symlink(&temp.path().join("missing-dir"), &proj_tpl) {
+        fs::write(&proj_tpl, "not a directory").expect("write non-dir");
+    }
     let err = discover_template_layers(&project, None, &overrides)
-        .expect_err("dangling layer dir must fail closed");
+        .expect_err("broken layer dir must fail closed");
     assert!(matches!(err, DoxiteError::TemplateDiscovery { .. }));
 }

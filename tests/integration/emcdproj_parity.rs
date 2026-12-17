@@ -2,7 +2,7 @@
 //! `doxite`'s public contracts, real Git repositories, and real `.tar.xz`
 //! archives.
 
-use std::{collections::BTreeMap, fs, io::Write, os::unix::fs::symlink};
+use std::{collections::BTreeMap, fs, io::Write};
 
 use doxite::{
     ArchiveFormat, DoxiteError, RemoteBaseline, SiteConfiguration,
@@ -21,8 +21,9 @@ use tar::{Builder, EntryType, Header};
 use tempfile::TempDir;
 
 use crate::helpers::{
-    base_request, git_ok, init_repo_with_origin, init_standalone_repo,
-    list_relative_paths, tracks_with_v1,
+    base_request, create_dir_link, create_file_symlink, git_ok,
+    init_repo_with_origin, init_standalone_repo, list_relative_paths,
+    tracks_with_v1,
 };
 
 // --- test_200_website.py ports ---
@@ -370,10 +371,16 @@ fn port_202_086_087_090_095_097_103_107_108_111_112_113_publication_contracts()
 
     // 087 reject symlinks in tree
     let sym_root = temp.path().join("sym-site");
+    let sym_target_dir = temp.path().join("sym-target-dir");
     fs::create_dir_all(&sym_root).expect("mkdir");
+    fs::create_dir_all(&sym_target_dir).expect("mkdir target");
     fs::write(sym_root.join("real.txt"), "real").expect("w");
-    symlink(sym_root.join("real.txt"), sym_root.join("link.txt"))
-        .expect("sym");
+    if !create_file_symlink(
+        &sym_root.join("real.txt"),
+        &sym_root.join("link.txt"),
+    ) {
+        assert!(create_dir_link(&sym_target_dir, &sym_root.join("link-dir")));
+    }
     assert!(reject_symlinks_in_tree(&sym_root).is_err());
 
     // 090 floating major + provenance + inventory + 108 idempotent vs changed republish

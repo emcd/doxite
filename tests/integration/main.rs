@@ -7,3 +7,4 @@ mod helpers;
 mod live_lfs;
 mod robustness_and_cli;
 mod setup_doxite_action;
+mod windows_safety;

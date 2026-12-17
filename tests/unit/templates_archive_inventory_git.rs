@@ -4,7 +4,6 @@ use std::{
     collections::BTreeMap,
     fs,
     io::{Cursor, Write},
-    os::unix::fs::symlink,
     path::Path,
     process::Command,
 };
@@ -42,10 +41,8 @@ fn init_git_repo_with_origin(
     git_ok(&work, &["init"]);
     git_ok(&work, &["config", "user.name", "Doxite Test"]);
     git_ok(&work, &["config", "user.email", "test@example.com"]);
-    git_ok(
-        &work,
-        &["remote", "add", "origin", bare.to_str().expect("utf8")],
-    );
+    let bare_arg = bare.to_string_lossy().replace('\\', "/");
+    git_ok(&work, &["remote", "add", "origin", &bare_arg]);
     (work, bare)
 }
 
@@ -268,7 +265,24 @@ fn html5_id_extraction_ignores_comments_and_inventory_validates_entries() {
         reject_alias_collisions(&versions, &track_versions, "v2.0").is_err()
     );
 
-    symlink("/etc/hosts", site.join("bad-link")).expect("symlink");
+    let external_dir = temp.path().join("external-dir");
+    fs::create_dir_all(&external_dir).expect("mkdir external");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&page, site.join("bad-link")).expect("symlink");
+    #[cfg(windows)]
+    {
+        if let Err(err) =
+            std::os::windows::fs::symlink_file(&page, site.join("bad-link"))
+        {
+            assert_eq!(
+                err.raw_os_error(),
+                Some(1314),
+                "unexpected Windows symlink error: {err}"
+            );
+            junction::create(&external_dir, site.join("bad-link"))
+                .expect("junction fallback");
+        }
+    }
     assert!(reject_symlinks_in_tree(&site).is_err());
 }
 
@@ -435,27 +449,16 @@ size 42\n";
     let bare2 = temp.path().join("origin2.git");
     fs::create_dir_all(&bare2).expect("mkdir bare2");
     git_ok(&bare2, &["init", "--bare"]);
+    let bare_arg = bare.to_string_lossy().replace('\\', "/");
+    let bare2_arg = bare2.to_string_lossy().replace('\\', "/");
     git_ok(
         &work,
-        &[
-            "remote",
-            "set-url",
-            "--push",
-            "origin",
-            bare2.to_str().expect("utf8"),
-        ],
+        &["remote", "set-url", "--push", "origin", &bare2_arg],
     );
     assert!(doxite::git::validate_single_origin_destination(&work).is_err());
     git_ok(
         &work,
-        &[
-            "remote",
-            "set-url",
-            "--add",
-            "--push",
-            "origin",
-            bare.to_str().expect("utf8"),
-        ],
+        &["remote", "set-url", "--add", "--push", "origin", &bare_arg],
     );
     assert!(doxite::git::validate_single_origin_destination(&work).is_err());
 }

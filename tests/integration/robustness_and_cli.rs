@@ -1,18 +1,18 @@
 //! Targeted Plan-Gate-Apply, multi-language, discovery, and CLI tests
 //! covering every scenario specified in Task 5.2 and Tier-1 review notes.
 
-use std::{fs, os::unix::fs::symlink};
+use std::fs;
 
 use doxite::{
     ArchiveFormat, DoxiteError, SurveyRequest, apply_update,
-    apply_update_with, pack_deterministic_archive, plan_update, run_git,
-    sha256_file, survey, update,
+    apply_update_with, normalize_canonical_path, pack_deterministic_archive,
+    plan_update, run_git, sha256_file, survey, update,
 };
 use tempfile::TempDir;
 
 use crate::helpers::{
-    FailingCommitter, base_request, git_ok, init_repo_with_origin,
-    run_doxite_cli,
+    FailingCommitter, base_request, create_dir_link, create_file_symlink,
+    git_ok, init_repo_with_origin, join_segments, run_doxite_cli,
 };
 
 #[test]
@@ -88,8 +88,10 @@ fn cli_help_and_dual_config_precedence_with_warning_naming_both_paths() {
          alias = \"canon\"\n",
     )
     .expect("w");
-    symlink(project.join("nonexistent-legacy.toml"), &legacy)
-        .expect("dangling legacy");
+    if !create_file_symlink(&project.join("nonexistent-legacy.toml"), &legacy)
+    {
+        fs::write(&legacy, "[[invalid toml").expect("write broken legacy");
+    }
 
     let run = run_doxite_cli(
         &project,
@@ -107,12 +109,16 @@ fn cli_help_and_dual_config_precedence_with_warning_naming_both_paths() {
         String::from_utf8_lossy(&run.stderr)
     );
     let stderr = String::from_utf8_lossy(&run.stderr);
-    let canon_real = fs::canonicalize(&project)
-        .expect("canon")
-        .join(".auxiliary/configuration/doxite/general.toml");
-    let legacy_real = fs::canonicalize(&project)
-        .expect("canon")
-        .join(".auxiliary/configuration/website.toml");
+    let canon_project =
+        normalize_canonical_path(fs::canonicalize(&project).expect("canon"));
+    let canon_real = join_segments(
+        &canon_project,
+        &[".auxiliary", "configuration", "doxite", "general.toml"],
+    );
+    let legacy_real = join_segments(
+        &canon_project,
+        &[".auxiliary", "configuration", "website.toml"],
+    );
     assert!(
         stderr.contains(&canon_real.display().to_string()),
         "stderr warning must include canonical path: {stderr}"
@@ -279,9 +285,16 @@ fn remote_absence_then_validation_failure_leaves_live_local_state_untouched() {
     let index_before =
         fs::read_to_string(out1.website_dir.join("index.html")).expect("r");
 
-    // Introduce a symlink in artifacts so staging validation fails AFTER remote absence is confirmed!
-    symlink(sphinx.join("index.html"), sphinx.join("bad-link.html"))
-        .expect("symlink");
+    // Introduce a symlink (or Windows junction) in artifacts so staging
+    // validation fails AFTER remote absence is confirmed!
+    let external_dir = temp.path().join("outside-symlink-target");
+    fs::create_dir_all(&external_dir).expect("mkdir external");
+    if !create_file_symlink(
+        &sphinx.join("index.html"),
+        &sphinx.join("bad-link.html"),
+    ) {
+        assert!(create_dir_link(&external_dir, &sphinx.join("bad-link-dir")));
+    }
     let mut req = base_request(&work, &temp, "v2.0.0");
     req.use_extant = true;
     let err = update(&req).expect_err("symlink must fail validation");

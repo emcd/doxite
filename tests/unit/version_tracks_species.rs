@@ -394,8 +394,21 @@ proptest! {
         trailing_slashes in 0usize..3,
     ) {
         let with_slashes = format!("{raw}{}", "/".repeat(trailing_slashes));
-        let canonical = validate_alias(&with_slashes).expect("valid kebab");
-        prop_assert_eq!(canonical, raw);
+        let is_reserved_dos = matches!(
+            raw.as_str(),
+            "con" | "prn" | "aux" | "nul"
+                | "com1" | "com2" | "com3" | "com4" | "com5"
+                | "com6" | "com7" | "com8" | "com9"
+                | "lpt1" | "lpt2" | "lpt3" | "lpt4" | "lpt5"
+                | "lpt6" | "lpt7" | "lpt8" | "lpt9"
+        );
+        if is_reserved_dos {
+            prop_assert!(validate_alias(&with_slashes).is_err());
+        } else {
+            let canonical =
+                validate_alias(&with_slashes).expect("valid kebab");
+            prop_assert_eq!(canonical, raw);
+        }
     }
 
     #[test]
