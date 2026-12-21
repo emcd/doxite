@@ -24,8 +24,10 @@ fn action_yaml() -> PathBuf {
     repo_root().join(".github/actions/setup-doxite/action.yaml")
 }
 
-/// Locates `bash` (specifically Git for Windows' `bash.exe` on Windows so tests
-/// never hit a WSL stub at `C:\Windows\System32\bash.exe`).
+/// Locates `bash` (preferring Git for Windows' `usr\bin\bash.exe` directly on
+/// Windows so tests avoid both the WSL stub at `C:\Windows\System32\bash.exe`
+/// and `Git\bin\bash.exe`, which prepends `/usr/bin` ahead of test `PATH`
+/// stubs).
 pub(crate) fn find_bash() -> PathBuf {
     #[cfg(windows)]
     {
@@ -39,7 +41,7 @@ pub(crate) fn find_bash() -> PathBuf {
                 .and_then(Path::parent)
                 .and_then(Path::parent)
             {
-                for rel in [r"bin\bash.exe", r"usr\bin\bash.exe"] {
+                for rel in [r"usr\bin\bash.exe", r"bin\bash.exe"] {
                     let candidate = git_root.join(rel);
                     if candidate.is_file() {
                         return candidate;
@@ -48,8 +50,8 @@ pub(crate) fn find_bash() -> PathBuf {
             }
         }
         for fallback in [
-            r"C:\Program Files\Git\bin\bash.exe",
             r"C:\Program Files\Git\usr\bin\bash.exe",
+            r"C:\Program Files\Git\bin\bash.exe",
         ] {
             let candidate = PathBuf::from(fallback);
             if candidate.is_file() {
@@ -325,8 +327,22 @@ printf 'C:\\%s\n' "${{tail}}"
         os: &str,
         arch: &str,
     ) -> Command {
+        let bash = find_bash();
+        #[cfg(windows)]
+        let path_env = {
+            let mut dirs: Vec<PathBuf> =
+                std::env::split_paths(&prepend_to_path(&self.stub_bin_dir))
+                    .collect();
+            if let Some(bash_dir) = bash.parent()
+                && !bash_dir.as_os_str().is_empty()
+            {
+                dirs.push(bash_dir.to_path_buf());
+            }
+            std::env::join_paths(dirs).expect("join Windows PATH")
+        };
+        #[cfg(not(windows))]
         let path_env = prepend_to_path(&self.stub_bin_dir);
-        let mut cmd = Command::new(find_bash());
+        let mut cmd = Command::new(bash);
         cmd.arg(install_script())
             .env("PATH", path_env)
             .env("DOXITE_VERSION", version)
