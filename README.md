@@ -5,7 +5,7 @@
 [![Package Version](https://img.shields.io/crates/v/doxite)](https://crates.io/crates/doxite/)
 [![Documentation](https://docs.rs/doxite/badge.svg)](https://docs.rs/doxite/)
 
-Static releases page generator for versioned documentation and coverage reports.
+📰 **Static releases page generator for versioned documentation and coverage reports.**
 
 > **Note:** Unaffiliated with any commercial product of the same name.
 
@@ -21,7 +21,7 @@ It works out of the box for Python (Sphinx + Cobertura XML), Rust (`rustdoc` +
 LCOV), and standalone documentation repositories, and can be extended with
 custom artifact definitions and Jinja2 templates.
 
-## Features
+## Key Features ⭐
 
 - **Multi-version retention & floating tracks:** Keep past releases browsable
   alongside floating aliases (`stable`, `development`, `v1`, exact tags) using
@@ -47,6 +47,8 @@ cargo install doxite
 
 Prebuilt release binaries for Linux, macOS, and Windows (`x86_64` and `arm64`)
 are also attached to [GitHub Releases](https://github.com/emcd/doxite/releases).
+`doxite` also exposes a Rust library API for programmatic embedding; see the
+[API documentation on docs.rs](https://docs.rs/doxite/).
 
 ### GitHub Actions
 
@@ -59,27 +61,21 @@ Rust toolchain (Linux, macOS, and Windows on `x86_64` and `arm64`):
 - id: doxite
   uses: emcd/doxite/.github/actions/setup-doxite@gha-1
   with:
-    version: '0.1.1' # Exact SemVer required (optional leading 'v')
+    version: '0.1.1'
 ```
 
 - **Action pinning:** `@gha-1` tracks the latest compatible v1 action release;
   security-sensitive workflows can pin an immutable action tag (such as
   `@gha-1.0`) or a full commit SHA. Action `gha-*` tags are independent of
   crate `v*` release tags.
-- **Inputs:** `version` (required exact SemVer 2.0.0; floating values such as
-  `latest` are rejected) and `github-token` (optional, defaults to
-  `${{ github.token }}`).
+- **Inputs:** `version` (required exact SemVer 2.0.0 with optional leading `v`;
+  floating values such as `latest` are rejected) and `github-token` (optional,
+  defaults to `${{ github.token }}`).
 - **Outputs:** `location` (canonical absolute native path to the installed
   `doxite` or `doxite.exe` executable) and `version` (normalized bare SemVer
   without leading `v`).
 
-Or add `doxite` as a Rust library dependency:
-
-```sh
-cargo add doxite
-```
-
-## Quick Start
+## Usage 💡
 
 1. Build your documentation and/or coverage reports into the expected artifact
    directories under your repository root (for example,
@@ -94,31 +90,40 @@ cargo add doxite
    static host) and writes a reproducible archive containing all retained
    versions.
 
-3. Inspect published versions without modifying any files:
+3. Inspect published versions without modifying any files (locally or against
+   the remote `publication` branch):
 
    ```sh
    doxite survey
    doxite survey --use-extant
    ```
 
-4. Publish from CI against the remote `publication` branch:
+4. Restore remote history, stage, validate, and update locally without pushing
+   (dry-run publication check):
 
    ```sh
-   # Restore remote history, stage, validate, and update locally (dry-run push)
    doxite update v1.2.0 --use-extant
+   ```
 
-   # Full production publication: verifies release tag matches HEAD, uploads
-   # Git LFS payloads when configured, and pushes with --force-with-lease
+5. Run full production publication from CI — verifying that the release tag
+   matches `HEAD`, uploading Git LFS payloads when configured, and pushing the
+   updated archive to `publication` with compare-and-swap protection:
+
+   ```sh
    doxite update v1.2.0 --production
+   ```
 
-   # Optional explicit configuration, legacy-link inventory, or templates
+6. Override configuration, legacy-link inventory, or template directories
+   explicitly when needed:
+
+   ```sh
    doxite update v1.2.0 \
      --configuration path/to/general.toml \
      --legacy-inventory path/to/inventory.toml \
      --templates path/to/templates
    ```
 
-## Directory Layout
+### Directory Layout
 
 `doxite` locates the repository root automatically (via Git, or `--project-anchor`)
 and uses `.auxiliary/` beneath it for inputs, configuration, and outputs:
@@ -131,7 +136,7 @@ and uses `.auxiliary/` beneath it for inputs, configuration, and outputs:
 | `.auxiliary/configuration/doxite/general.toml` | Optional project configuration |
 | `.auxiliary/data/doxite/templates/` | Optional project template overrides |
 
-## Configuration
+### Configuration
 
 With no configuration file, `doxite` defaults to `version-scheme = "pep440"`,
 `stable` (`latest-final`) and `development` (`latest-prerelease`) tracks, and
@@ -148,10 +153,12 @@ unreadable files rather than silently falling back):
 4. User configuration `<user-config>/doxite/general.toml`
 5. Built-in defaults
 
-### Example `.auxiliary/configuration/doxite/general.toml`
+Example `.auxiliary/configuration/doxite/general.toml` selecting SemVer
+ordering (`"pep440"` is the default, `"semver"` is also supported) with Rust
+documentation and LCOV coverage artifacts:
 
 ```toml
-version-scheme = "semver"  # "pep440" (default) or "semver"
+version-scheme = "semver"
 
 [tracks.stable]
 tag-namespace = "v*"
@@ -183,39 +190,21 @@ report = "lcov.info"
 report-format = "lcov"
 ```
 
-## Template Customization
+### Template Customization
 
 Default `website.html.jinja` and `coverage.svg.jinja` templates are embedded at
-compile time and rendered with MiniJinja. Override either file individually in
-precedence order:
+compile time. Override either file individually in precedence order:
 
 1. Explicit `--templates <DIR>`
 2. Project `.auxiliary/data/doxite/templates/`
 3. User `<user-data>/doxite/templates/`
 4. Embedded defaults
 
-## Development and Testing
+## Documentation 📚
 
-Default tests are hermetic and require no network access or `git-lfs`:
-
-```sh
-cargo nextest run --no-default-features --locked
-```
-
-Real `git-lfs` round-trip tests run behind the non-default `live-lfs` feature
-(requires `git-lfs` installed):
-
-```sh
-cargo nextest run --features live-lfs --locked --no-tests=fail -E 'test(live_lfs)'
-```
-
-## Additional Indicia
-
-[![Last Commit](https://img.shields.io/github/last-commit/emcd/doxite)](https://github.com/emcd/doxite/)
-[![Copier](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/copier-org/copier/master/img/badge/badge-grayscale-inverted-border-orange.json)](https://github.com/copier-org/copier)
-[![pre-commit](https://img.shields.io/badge/pre--commit-enabled-brightgreen?logo=pre-commit)](https://github.com/pre-commit/pre-commit)
-[![Rust](https://img.shields.io/badge/language-Rust-orange?logo=rust)](https://www.rust-lang.org/)
-[![Downloads](https://img.shields.io/crates/d/doxite)](https://crates.io/crates/doxite/)
+- [API documentation (docs.rs)](https://docs.rs/doxite/)
+- [Changelog](https://github.com/emcd/doxite/blob/master/CHANGELOG.md)
+- [Specifications](https://github.com/emcd/doxite/tree/master/documentation/architecture/openspec/specs)
 
 ## Contribution 🤝
 
@@ -231,6 +220,14 @@ improve the source code or documentation.
 For development guidance and standards, please see the [development
 guide](https://emcd.github.io/documentation-common/v1/sphinx-html/common/contribution.html).
 
+## Additional Indicia
+
+[![Last Commit](https://img.shields.io/github/last-commit/emcd/doxite)](https://github.com/emcd/doxite/)
+[![Copier](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/copier-org/copier/master/img/badge/badge-grayscale-inverted-border-orange.json)](https://github.com/copier-org/copier)
+[![pre-commit](https://img.shields.io/badge/pre--commit-enabled-brightgreen?logo=pre-commit)](https://github.com/pre-commit/pre-commit)
+[![Rust](https://img.shields.io/badge/language-Rust-orange?logo=rust)](https://www.rust-lang.org/)
+[![Downloads](https://img.shields.io/crates/d/doxite)](https://crates.io/crates/doxite/)
+
 ## Other Projects by This Author 🌟
 
 * [agentmux](https://github.com/emcd/agentmux/) ([agentmux](https://crates.io/crates/agentmux/) on crates.io)
@@ -239,11 +236,11 @@ guide](https://emcd.github.io/documentation-common/v1/sphinx-html/common/contrib
 
 * [cistella](https://github.com/emcd/cistella/) ([cistella](https://crates.io/crates/cistella/) on crates.io)
 
-  🧱 A **sandboxing application** which **isolates agent sessions** via various technologies.
+  🧺 A **sandboxing application** which **isolates agent sessions** via various technologies.
 
 * [nb-mcp-server](https://github.com/emcd/nb-mcp-server/) ([nb-mcp-server](https://crates.io/crates/nb-mcp-server/) on crates.io)
 
-  🗒️ An MCP server wrapping the `nb` CLI for **LLM-friendly note-taking**.
+  📓 An MCP server for `nb` notebooks offering **LLM-friendly note-taking**.
 
 * [python-accretive](https://github.com/emcd/python-accretive/) ([accretive](https://pypi.org/project/accretive/) on PyPI)
 
@@ -271,7 +268,7 @@ guide](https://emcd.github.io/documentation-common/v1/sphinx-html/common/contrib
 
 * [python-ictr](https://github.com/emcd/python-ictr/) ([ictr](https://pypi.org/project/ictr/) on PyPI)
 
-  🍦 **Non-Intrusive Debugging** - A Python library which provides flavored traces, configuration hierarchies, customized outputs, and ready-made recipes for logging and debug printing.
+  🪶 **Non-Intrusive Debugging** - A Python library which provides flavored traces, configuration hierarchies, customized outputs, and ready-made recipes for logging and debug printing.
 
 ## License 📄
 
