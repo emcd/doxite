@@ -7,6 +7,35 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-22
+
+### Added
+
+- Add first-class Windows support across the crate, test suite, release matrix,
+  and `setup-doxite` GitHub Action (`x86_64-pc-windows-msvc` on `windows-2025`
+  and `aarch64-pc-windows-msvc` on `windows-11-arm`).
+- Support unprivileged NTFS directory junctions for isolated Git LFS cache
+  sharing, OS-independent empty config/attributes overrides, verbatim Windows
+  canonical path normalization, and handle-bound rollback-safe read-only
+  checkpoint replacement.
+- Enforce portable Windows-safe path uniqueness on all operating systems
+  (rejecting NTFS alternate data streams, drive prefixes, Win32-forbidden
+  characters, trailing dots/spaces, reserved DOS device names including
+  superscript ports, and dual-fold case collisions across implicit ancestors
+  and surviving siblings) paired with host-verified exclusive directory/file
+  materialization.
+- Extend `.github/actions/setup-doxite` to Windows X64/ARM64 runners with
+  `.exe` asset handling, pre-promotion `cygpath -w` native path validation, and
+  native `GITHUB_PATH`/`outputs.location` emission.
+
+### Changed
+
+- Revalidate live checkpoint eligibility inside `.doxite.lock` before remote
+  production upload/push and unify species detection, preflight, copy, and
+  coverage reporting behind a single locked roster.
+- Align `README.md` with fleet mascot (`📰`), comment-free prose-narrated code
+  examples, executable-first installation, and canonical section layout.
+
 ## [0.1.1] - 2026-12-15
 
 ### Added

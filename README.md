@@ -61,7 +61,7 @@ Rust toolchain (Linux, macOS, and Windows on `x86_64` and `arm64`):
 - id: doxite
   uses: emcd/doxite/.github/actions/setup-doxite@gha-1
   with:
-    version: '0.1.1'
+    version: '0.2.0'
 ```
 
 - **Action pinning:** `@gha-1` tracks the latest compatible v1 action release;

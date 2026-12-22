@@ -1,6 +1,6 @@
 [package]
 name = "doxite"
-version = "0.1.1"
+version = "0.2.0"
 description = "Static releases page generator for documentation and coverage reports. Unaffiliated with any commercial product of the same name."
 authors = []
 license = "Apache-2.0"
