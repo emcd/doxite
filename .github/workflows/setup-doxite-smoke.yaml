@@ -17,7 +17,7 @@ on:
         description: 'Exact SemVer doxite release version to install and verify.'
         required: false
         type: string
-        default: '0.1.1'
+        default: '0.2.0'
 
 permissions: {}
 
@@ -40,7 +40,7 @@ jobs:
         shell: bash
         env:
           INPUT_PLATFORMS: ${{ needs.initialize.outputs.platforms }}
-          TARGET_VERSION: ${{ inputs.version || '0.1.1' }}
+          TARGET_VERSION: ${{ inputs.version || '0.2.0' }}
         run: |
           set -euo pipefail
           bare="${TARGET_VERSION#v}"
@@ -73,13 +73,13 @@ jobs:
         id: doxite
         uses: ./.github/actions/setup-doxite
         with:
-          version: ${{ inputs.version || '0.1.1' }}
+          version: ${{ inputs.version || '0.2.0' }}
 
       - name: Verify Installed Binary and Outputs (Unix)
         if: ${{ matrix.platform.os != 'windows' }}
         shell: bash
         env:
-          EXPECTED_VERSION: ${{ inputs.version || '0.1.1' }}
+          EXPECTED_VERSION: ${{ inputs.version || '0.2.0' }}
           EXPECTED_TARGET: ${{ matrix.platform.target }}
           OUTPUT_LOCATION: ${{ steps.doxite.outputs.location }}
           OUTPUT_VERSION: ${{ steps.doxite.outputs.version }}
@@ -119,7 +119,7 @@ jobs:
         if: ${{ matrix.platform.os == 'windows' }}
         shell: bash
         env:
-          EXPECTED_VERSION: ${{ inputs.version || '0.1.1' }}
+          EXPECTED_VERSION: ${{ inputs.version || '0.2.0' }}
           EXPECTED_TARGET: ${{ matrix.platform.target }}
           OUTPUT_LOCATION: ${{ steps.doxite.outputs.location }}
           OUTPUT_VERSION: ${{ steps.doxite.outputs.version }}
@@ -162,7 +162,7 @@ jobs:
         if: ${{ matrix.platform.os == 'windows' }}
         shell: pwsh
         env:
-          EXPECTED_VERSION: ${{ inputs.version || '0.1.1' }}
+          EXPECTED_VERSION: ${{ inputs.version || '0.2.0' }}
           EXPECTED_TARGET: ${{ matrix.platform.target }}
           OUTPUT_LOCATION: ${{ steps.doxite.outputs.location }}
           OUTPUT_VERSION: ${{ steps.doxite.outputs.version }}
