@@ -39,6 +39,16 @@ repos:
 - repo: local
   hooks:
 
+  - id: check-fixup-push
+    name: 'Check: No Fixup Commits (Protected Branches)'
+    language: system
+    entry: 'python3 .auxiliary/scripts/check-fixup-push.py'
+    stages: [ 'pre-push' ]
+    always_run: true
+    pass_filenames: false
+    require_serial: true
+    fail_fast: true
+
   - id: cargo-clippy
     name: 'Lint (Rust: Clippy)'
     language: system
