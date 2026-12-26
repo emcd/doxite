@@ -1,0 +1,25 @@
+version-scheme = "semver"
+
+[tracks.stable]
+tag-namespace = "v*"
+selector = "latest-final"
+alias = "stable"
+
+[tracks.development]
+tag-namespace = "v*"
+selector = "latest-prerelease"
+alias = "development"
+
+[species.documentation]
+role = "documentation"
+source = "documentation"
+entry = "index.html"
+label = "Docs"
+
+[species.coverage-llvm-cov]
+role = "coverage"
+source = "coverage-llvm-cov"
+entry = "index.html"
+label = "Coverage"
+report = "lcov.info"
+report-format = "lcov"

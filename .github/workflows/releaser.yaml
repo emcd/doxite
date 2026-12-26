@@ -77,6 +77,326 @@ jobs:
 
       - name: Package
         run: cargo package --locked
+
+  # Documentation build: read-only and credentials-off. Builds the species
+  # trees and uploads only the static species artifact; the credentialed
+  # publisher job below never runs consumer code.
+  build-docs:
+    if: ${{ startsWith(github.ref, 'refs/tags/') }}
+    needs: [initialize, release-gates, package, custom-release]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+
+      - name: Guard documentation tag
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! "${RELEASE_TAG}" =~ ^v[0-9]+[.].*$ ]]; then
+            echo "invalid documentation tag: ${RELEASE_TAG} (want v<digits>.<suffix>)" >&2
+            exit 1
+          fi
+        shell: bash
+
+      - name: Check Out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set Up Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install mdBook
+        run: cargo install mdbook --version 0.5.4 --locked
+        shell: bash
+        timeout-minutes: 10
+
+      - name: Generate Lockfile If Missing
+        run: test -f Cargo.lock || cargo generate-lockfile
+        shell: bash
+
+      - name: Build rustdoc
+        run: cargo doc --locked -p doxite --target-dir .auxiliary/temporary/rustdoc-target
+        shell: bash
+
+      - name: Build guide
+        run: mdbook build documentation --dest-dir .auxiliary/temporary/guide-book
+        shell: bash
+
+      - name: Stage documentation species
+        run: |
+          set -eu
+          rm -rf .auxiliary/temporary/guide-book/api
+          mv .auxiliary/temporary/rustdoc-target/doc .auxiliary/temporary/guide-book/api
+          rm -f .auxiliary/temporary/guide-book/api/.lock
+          mkdir -p .auxiliary/temporary/species/documentation
+          cp -R .auxiliary/temporary/guide-book/. .auxiliary/temporary/species/documentation/
+        shell: bash
+
+      - name: Install nextest (Documentation Coverage)
+        id: docs-nextest-install
+        run: cargo install cargo-nextest --version 0.9.146 --locked
+        shell: bash
+        timeout-minutes: 10
+        continue-on-error: true
+
+      - name: Add LLVM Tools Component (Documentation Coverage)
+        id: docs-llvm-component
+        run: rustup component add llvm-tools-preview
+        shell: bash
+        timeout-minutes: 5
+        continue-on-error: true
+
+      - name: Install cargo-llvm-cov (Documentation Coverage)
+        id: docs-llvm-install
+        if: ${{ steps['docs-llvm-component'].outcome == 'success' }}
+        run: cargo install cargo-llvm-cov --version 0.9.2 --locked
+        shell: bash
+        timeout-minutes: 10
+        continue-on-error: true
+
+      - name: Coverage LCOV (Documentation)
+        id: docs-llvm-cov
+        if: ${{ steps['docs-llvm-install'].outcome == 'success' && steps['docs-nextest-install'].outcome == 'success' }}
+        run: rm -f ".auxiliary/temporary/coverage-lcov/lcov.info" && mkdir -p .auxiliary/temporary/coverage-lcov && cargo llvm-cov nextest --locked --lcov --output-path .auxiliary/temporary/coverage-lcov/lcov.info --no-tests=warn --no-default-features --config-file .auxiliary/configuration/nextest.toml
+        shell: bash
+        timeout-minutes: 10
+        continue-on-error: true
+
+      - name: Validate Documentation Coverage Report
+        id: docs-llvm-validate
+        if: ${{ steps['docs-llvm-cov'].outcome == 'success' }}
+        env:
+          REPORT: .auxiliary/temporary/coverage-lcov/lcov.info
+        run: |
+          python3 - <<'PYEOF'
+          import os
+          data = open(os.environ["REPORT"]).read()
+          assert data.strip(), "coverage report empty or missing"
+          records = 0
+          in_record = False
+          rec_da = 0
+          for line in data.splitlines():
+              if line == "end_of_record":
+                  assert in_record, "terminator outside record"
+                  assert rec_da, "record without DA"
+                  in_record = False
+                  rec_da = 0
+                  records += 1
+              elif line.startswith("SF:"):
+                  assert not in_record, "SF before previous end_of_record"
+                  assert line[3:].strip(), "empty SF"
+                  in_record = True
+              elif line.startswith("DA:"):
+                  assert in_record, "DA outside record"
+                  lineno, comma, count = line[3:].partition(",")
+                  assert comma and lineno.isdigit() and count.isdigit(), "non-numeric DA: %r" % line
+                  rec_da += 1
+          assert records and not in_record, "missing terminal end_of_record"
+          print("coverage report OK: %d record(s)" % records)
+          PYEOF
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+
+      - name: Coverage HTML (Documentation)
+        id: docs-llvm-html
+        if: ${{ steps['docs-llvm-install'].outcome == 'success' && steps['docs-nextest-install'].outcome == 'success' }}
+        run: rm -rf .auxiliary/temporary/coverage-html && cargo llvm-cov nextest --locked --html --output-dir .auxiliary/temporary/coverage-html --no-tests=warn --no-default-features --config-file .auxiliary/configuration/nextest.toml
+        shell: bash
+        timeout-minutes: 10
+        continue-on-error: true
+
+      - name: Stage documentation coverage species
+        if: ${{ steps['docs-llvm-validate'].outcome == 'success' && steps['docs-llvm-html'].outcome == 'success' }}
+        run: |
+          if rm -rf .auxiliary/temporary/coverage-species && mkdir -p .auxiliary/temporary/coverage-species && cp -R .auxiliary/temporary/coverage-html/html/. .auxiliary/temporary/coverage-species/ && cp .auxiliary/temporary/coverage-lcov/lcov.info .auxiliary/temporary/coverage-species/lcov.info && test -s .auxiliary/temporary/coverage-species/index.html && test -s .auxiliary/temporary/coverage-species/lcov.info && mkdir -p .auxiliary/temporary/species && rm -rf .auxiliary/temporary/species/coverage-llvm-cov && mv .auxiliary/temporary/coverage-species .auxiliary/temporary/species/coverage-llvm-cov; then
+            :
+          else
+            echo "coverage staging failed; site builds without coverage species" >&2
+            rm -rf .auxiliary/temporary/species/coverage-llvm-cov .auxiliary/temporary/coverage-species || true
+          fi
+        shell: bash
+
+      - name: Upload documentation species
+        uses: actions/upload-artifact@v7
+        with:
+          name: documentation-species
+          path: .auxiliary/temporary/species
+          if-no-files-found: error
+        timeout-minutes: 5
+
+  # Documentation publisher: fresh job holding write credentials. The tag
+  # guard runs before the credentialed checkout, and no consumer builds,
+  # tests, or preprocessors execute in this job.
+  publish-docs:
+    if: ${{ !inputs.dry-run && startsWith(github.ref, 'refs/tags/') }}
+    needs: [build-docs]
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: publication-${{ github.repository }}
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    steps:
+
+      - name: Guard documentation tag
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! "${RELEASE_TAG}" =~ ^v[0-9]+[.].*$ ]]; then
+            echo "invalid documentation tag: ${RELEASE_TAG} (want v<digits>.<suffix>)" >&2
+            exit 1
+          fi
+        shell: bash
+
+      - name: Check Out
+        uses: actions/checkout@v7
+
+      - name: Set Up doxite
+        uses: emcd/doxite/.github/actions/setup-doxite@gha-1.0
+        with:
+          version: "0.1.1"
+          github-token: ${{ github.token }}
+
+      - name: Download documentation species
+        uses: actions/download-artifact@v8
+        with:
+          name: documentation-species
+          path: ${{ runner.temp }}/documentation-species
+
+      - name: Validate species transfer
+        env:
+          SPECIES_ROOT: ${{ runner.temp }}/documentation-species
+          VALIDATOR: ${{ runner.temp }}/validate_species.py
+          CRATE_DOC_DIR: doxite
+        run: |
+          cat > "${VALIDATOR}" <<'PYEOF'
+          import os
+          import pathlib
+          import sys
+          root = pathlib.Path(os.environ["SPECIES_ROOT"])
+          crate_doc = os.environ["CRATE_DOC_DIR"]
+          allowed_roots = {"documentation", "coverage-llvm-cov"}
+          def fail(msg):
+              print("species validation FAILED: %s" % msg, file=sys.stderr)
+              sys.exit(1)
+          if not root.is_dir() or root.is_symlink():
+              fail("species root missing or symlink")
+          entries = sorted(p.name for p in root.iterdir())
+          unexpected = [e for e in entries if e not in allowed_roots]
+          if unexpected:
+              fail("unexpected top-level entries: %r" % unexpected)
+          if "documentation" not in entries:
+              fail("documentation species root missing")
+          for e in entries:
+              rp = root / e
+              if rp.is_symlink() or not rp.is_dir():
+                  fail("species root entry must be a real directory: %s" % rp)
+          for dirpath, dirnames, filenames in os.walk(root):
+              for name in dirnames:
+                  p = pathlib.Path(dirpath) / name
+                  if p.is_symlink():
+                      fail("symlink directory: %s" % p)
+              for name in filenames:
+                  p = pathlib.Path(dirpath) / name
+                  if p.is_symlink():
+                      fail("symlink file: %s" % p)
+                  if not p.is_file():
+                      fail("non-regular file: %s" % p)
+                  if p.stat().st_mode & 0o111:
+                      fail("executable file: %s" % p)
+          required = [root / "documentation" / "index.html", root / "documentation" / "api" / crate_doc / "index.html"]
+          for req in required:
+              if not req.is_file() or req.is_symlink() or req.stat().st_size == 0:
+                  fail("required entry missing/empty: %s" % req)
+          covdir = root / "coverage-llvm-cov"
+          if covdir.is_dir() and not covdir.is_symlink():
+              cov_index = covdir / "index.html"
+              if not cov_index.is_file() or cov_index.is_symlink() or cov_index.stat().st_size == 0:
+                  fail("coverage species index missing/empty")
+              if not (covdir / "lcov.info").exists():
+                  fail("coverage species without lcov.info")
+          lcov = covdir / "lcov.info"
+          if lcov.exists():
+              if not lcov.is_file() or lcov.is_symlink() or lcov.stat().st_size == 0:
+                  fail("lcov.info missing/empty")
+              records = 0
+              in_record = False
+              rec_da = 0
+              for line in lcov.read_text(encoding="utf-8").splitlines():
+                  if line == "end_of_record":
+                      if not in_record or not rec_da:
+                          fail("lcov record without DA")
+                      in_record = False
+                      rec_da = 0
+                      records += 1
+                  elif line.startswith("SF:"):
+                      if in_record or not line[3:].strip():
+                          fail("lcov bad SF")
+                      in_record = True
+                  elif line.startswith("DA:"):
+                      if not in_record:
+                          fail("lcov DA outside record")
+                      lineno, comma, count = line[3:].partition(",")
+                      if not comma or not lineno.isdigit() or not count.isdigit():
+                          fail("lcov non-numeric DA: %r" % line)
+                      rec_da += 1
+              if not records or in_record:
+                  fail("lcov missing terminal end_of_record")
+          print("species validation OK")
+          PYEOF
+          python3 "${VALIDATOR}"
+        shell: bash
+
+      - name: Stage validated species
+        env:
+          SPECIES_ROOT: ${{ runner.temp }}/documentation-species
+          VALIDATOR: ${{ runner.temp }}/validate_species.py
+          CRATE_DOC_DIR: doxite
+        run: |
+          set -eu
+          if [ -L .auxiliary ] || [ ! -d .auxiliary ]; then
+            echo "checkout .auxiliary must be a real directory" >&2
+            exit 1
+          fi
+          if [ -e .auxiliary/artifacts ] || [ -L .auxiliary/artifacts ]; then
+            echo "artifacts root must be fresh (absent) before staging" >&2
+            exit 1
+          fi
+          mkdir -p .auxiliary/artifacts/documentation
+          cp -R "${SPECIES_ROOT}/documentation/." .auxiliary/artifacts/documentation/
+          if [ -d "${SPECIES_ROOT}/coverage-llvm-cov" ]; then
+            mkdir -p .auxiliary/artifacts/coverage-llvm-cov
+            cp -R "${SPECIES_ROOT}/coverage-llvm-cov/." .auxiliary/artifacts/coverage-llvm-cov/
+          fi
+          SPECIES_ROOT=".auxiliary/artifacts" python3 "${VALIDATOR}"
+        shell: bash
+
+      - name: Publish documentation archive
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: doxite update "${RELEASE_TAG}" --production
+        shell: bash
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: .auxiliary/artifacts/website
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
   # Operator prerequisites, both one-time per crate:
   # - Register a crates.io trusted publisher before the first release. The
   #   template promises no tokenless first publication and stores no

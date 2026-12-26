@@ -92,6 +92,153 @@ jobs:
       - name: Fix Trailing Whitespace
         run: pre-commit run trailing-whitespace --config .auxiliary/configuration/pre-commit.yaml --hook-stage pre-commit --all-files --show-diff-on-failure
 
+  # Documentation preview: assembles the site locally and uploads it as an
+  # artifact; never publishes. Read-only checkout, like hygiene.
+  documentation:
+    needs: [initialize]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+
+      - name: Check Out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set Up doxite
+        uses: emcd/doxite/.github/actions/setup-doxite@gha-1.0
+        with:
+          version: "0.1.1"
+          github-token: ${{ github.token }}
+
+      - name: Set Up Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install mdBook
+        run: cargo install mdbook --version 0.5.4 --locked
+        shell: bash
+        timeout-minutes: 10
+
+      - name: Generate Lockfile If Missing
+        run: test -f Cargo.lock || cargo generate-lockfile
+        shell: bash
+
+      - name: Build rustdoc
+        run: cargo doc --locked -p doxite --target-dir .auxiliary/temporary/rustdoc-target
+        shell: bash
+
+      - name: Build guide
+        run: mdbook build documentation --dest-dir .auxiliary/temporary/guide-book
+        shell: bash
+
+      - name: Stage documentation species
+        run: |
+          set -eu
+          rm -rf .auxiliary/temporary/guide-book/api
+          mv .auxiliary/temporary/rustdoc-target/doc .auxiliary/temporary/guide-book/api
+          rm -f .auxiliary/temporary/guide-book/api/.lock
+          mkdir -p .auxiliary/artifacts/documentation
+          cp -R .auxiliary/temporary/guide-book/. .auxiliary/artifacts/documentation/
+        shell: bash
+
+      - name: Install nextest (Documentation Coverage)
+        id: docs-nextest-install
+        run: cargo install cargo-nextest --version 0.9.146 --locked
+        shell: bash
+        timeout-minutes: 10
+        continue-on-error: true
+
+      - name: Add LLVM Tools Component (Documentation Coverage)
+        id: docs-llvm-component
+        run: rustup component add llvm-tools-preview
+        shell: bash
+        timeout-minutes: 5
+        continue-on-error: true
+
+      - name: Install cargo-llvm-cov (Documentation Coverage)
+        id: docs-llvm-install
+        if: ${{ steps['docs-llvm-component'].outcome == 'success' }}
+        run: cargo install cargo-llvm-cov --version 0.9.2 --locked
+        shell: bash
+        timeout-minutes: 10
+        continue-on-error: true
+
+      - name: Coverage LCOV (Documentation)
+        id: docs-llvm-cov
+        if: ${{ steps['docs-llvm-install'].outcome == 'success' && steps['docs-nextest-install'].outcome == 'success' }}
+        run: rm -f ".auxiliary/temporary/coverage-lcov/lcov.info" && mkdir -p .auxiliary/temporary/coverage-lcov && cargo llvm-cov nextest --locked --lcov --output-path .auxiliary/temporary/coverage-lcov/lcov.info --no-tests=warn --no-default-features --config-file .auxiliary/configuration/nextest.toml
+        shell: bash
+        timeout-minutes: 10
+        continue-on-error: true
+
+      - name: Validate Documentation Coverage Report
+        id: docs-llvm-validate
+        if: ${{ steps['docs-llvm-cov'].outcome == 'success' }}
+        env:
+          REPORT: .auxiliary/temporary/coverage-lcov/lcov.info
+        run: |
+          python3 - <<'PYEOF'
+          import os
+          data = open(os.environ["REPORT"]).read()
+          assert data.strip(), "coverage report empty or missing"
+          records = 0
+          in_record = False
+          rec_da = 0
+          for line in data.splitlines():
+              if line == "end_of_record":
+                  assert in_record, "terminator outside record"
+                  assert rec_da, "record without DA"
+                  in_record = False
+                  rec_da = 0
+                  records += 1
+              elif line.startswith("SF:"):
+                  assert not in_record, "SF before previous end_of_record"
+                  assert line[3:].strip(), "empty SF"
+                  in_record = True
+              elif line.startswith("DA:"):
+                  assert in_record, "DA outside record"
+                  lineno, comma, count = line[3:].partition(",")
+                  assert comma and lineno.isdigit() and count.isdigit(), "non-numeric DA: %r" % line
+                  rec_da += 1
+          assert records and not in_record, "missing terminal end_of_record"
+          print("coverage report OK: %d record(s)" % records)
+          PYEOF
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+
+      - name: Coverage HTML (Documentation)
+        id: docs-llvm-html
+        if: ${{ steps['docs-llvm-install'].outcome == 'success' && steps['docs-nextest-install'].outcome == 'success' }}
+        run: rm -rf .auxiliary/temporary/coverage-html && cargo llvm-cov nextest --locked --html --output-dir .auxiliary/temporary/coverage-html --no-tests=warn --no-default-features --config-file .auxiliary/configuration/nextest.toml
+        shell: bash
+        timeout-minutes: 10
+        continue-on-error: true
+
+      - name: Stage documentation coverage species
+        if: ${{ steps['docs-llvm-validate'].outcome == 'success' && steps['docs-llvm-html'].outcome == 'success' }}
+        run: |
+          if rm -rf .auxiliary/temporary/coverage-species && mkdir -p .auxiliary/temporary/coverage-species && cp -R .auxiliary/temporary/coverage-html/html/. .auxiliary/temporary/coverage-species/ && cp .auxiliary/temporary/coverage-lcov/lcov.info .auxiliary/temporary/coverage-species/lcov.info && test -s .auxiliary/temporary/coverage-species/index.html && test -s .auxiliary/temporary/coverage-species/lcov.info && mkdir -p .auxiliary/artifacts && rm -rf .auxiliary/artifacts/coverage-llvm-cov && mv .auxiliary/temporary/coverage-species .auxiliary/artifacts/coverage-llvm-cov; then
+            :
+          else
+            echo "coverage staging failed; site builds without coverage species" >&2
+            rm -rf .auxiliary/artifacts/coverage-llvm-cov .auxiliary/temporary/coverage-species || true
+          fi
+        shell: bash
+
+      - name: Assemble documentation site
+        run: doxite update v0.0.0
+        shell: bash
+
+      - name: Upload documentation site
+        uses: actions/upload-artifact@v7
+        with:
+          name: documentation-site
+          path: .auxiliary/artifacts/website
+          if-no-files-found: error
+        timeout-minutes: 5
+
   # Consumer-owned gates live in ./.github/workflows/local--tester.yaml
   # (authored by the consumer, never rendered by the template). This job
   # calls it as an independent gate alongside the template gates. Job-level
@@ -106,7 +253,7 @@ jobs:
       cargo-profile: dev
 
   final-gate:
-    needs: [gates-dev, gates-release, hygiene, custom]
+    needs: [gates-dev, gates-release, hygiene, custom, documentation]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}

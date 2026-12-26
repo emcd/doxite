@@ -14,7 +14,7 @@ description: Static releases page generator for documentation and coverage repor
 enable_benchmarking: false
 enable_cargo_deny: true
 enable_custom_ci: true
-enable_documentation: false
+enable_documentation: true
 enable_fuzzing: false
 enable_property_tests: true
 enable_publication: true
