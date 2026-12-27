@@ -7,6 +7,25 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-27
+
+### Added
+
+- Enable opt-in `doxite` and `mdBook` documentation site builds (`documentation/`
+  and `.auxiliary/configuration/doxite/general.toml`), CI preview artifacts, and
+  automated GitHub Pages deployment on tagged releases.
+
+### Changed
+
+- Sync project template to `rust-project-common 0.14.0`, adding the local
+  protected-branch fixup push guard and dropping `macos:x86_64` from the
+  default CI and release matrix. Release `v0.2.0` is the last release carrying
+  prebuilt `x86_64-apple-darwin` (Intel macOS) binaries; current releases ship
+  attested binaries for Linux (`x86_64`, `arm64`), Apple Silicon macOS
+  (`arm64`), and Windows (`x86_64`, `arm64`). Existing `v0.2.0` and earlier
+  Intel macOS release assets remain unchanged and installable via
+  `setup-doxite`.
+
 ## [0.2.0] - 2026-12-22
 
 ### Added

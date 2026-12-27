@@ -45,9 +45,11 @@ Install the CLI from crates.io:
 cargo install doxite
 ```
 
-Prebuilt release binaries for Linux, macOS, and Windows (`x86_64` and `arm64`)
-are also attached to [GitHub Releases](https://github.com/emcd/doxite/releases).
-`doxite` also exposes a Rust library API for programmatic embedding; see the
+Prebuilt release binaries for Linux (`x86_64`, `arm64`), Apple Silicon macOS
+(`arm64`), and Windows (`x86_64`, `arm64`) are also attached to
+[GitHub Releases](https://github.com/emcd/doxite/releases) (`v0.2.0` is the
+last release carrying `x86_64` Intel macOS binaries). `doxite` also exposes a
+Rust library API for programmatic embedding; see the
 [API documentation on docs.rs](https://docs.rs/doxite/).
 
 ### GitHub Actions
@@ -55,18 +57,20 @@ are also attached to [GitHub Releases](https://github.com/emcd/doxite/releases).
 Use the first-party `setup-doxite` composite action to download a pinned release
 binary, verify both its SHA-256 checksum (`SHA256SUMS.txt`) and Sigstore build
 provenance (`gh attestation verify`), and place `doxite` on `PATH` without a
-Rust toolchain (Linux, macOS, and Windows on `x86_64` and `arm64`):
+Rust toolchain (Linux `x86_64`/`arm64`, Apple Silicon macOS `arm64`, and
+Windows `x86_64`/`arm64`; Intel macOS `x86_64` remains supported when pinned to
+`0.2.0` or earlier):
 
 ```yaml
 - id: doxite
   uses: emcd/doxite/.github/actions/setup-doxite@gha-1
   with:
-    version: '0.2.0'
+    version: '0.2.1'
 ```
 
 - **Action pinning:** `@gha-1` tracks the latest compatible v1 action release;
   security-sensitive workflows can pin an immutable action tag (such as
-  `@gha-1.0`) or a full commit SHA. Action `gha-*` tags are independent of
+  `@gha-1.1`) or a full commit SHA. Action `gha-*` tags are independent of
   crate `v*` release tags.
 - **Inputs:** `version` (required exact SemVer 2.0.0 with optional leading `v`;
   floating values such as `latest` are rejected) and `github-token` (optional,
@@ -202,6 +206,7 @@ compile time. Override either file individually in precedence order:
 
 ## Documentation 📚
 
+- [Project documentation](https://emcd.github.io/doxite/)
 - [API documentation (docs.rs)](https://docs.rs/doxite/)
 - [Changelog](https://github.com/emcd/doxite/blob/master/CHANGELOG.md)
 - [Specifications](https://github.com/emcd/doxite/tree/master/documentation/architecture/openspec/specs)
